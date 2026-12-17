@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,181 +8,442 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.detail.Episode
+import com.github.shirorikka.freetv.data.detail.MovieDetail
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.ui.detail.DetailController
+import com.github.shirorikka.freetv.ui.detail.DetailUiState
+import com.github.shirorikka.freetv.ui.detail.EpisodeRange
+import com.github.shirorikka.freetv.ui.detail.detailMetadata
+import com.github.shirorikka.freetv.ui.detail.episodeRanges
+
+/** Hero 区域高度：背景封面 + 前景海报/标题/元信息。 */
+private val HERO_HEIGHT = 340.dp
+
+/** 前景海报宽度（2:3 比例）。 */
+private val HERO_POSTER_WIDTH = 108.dp
+
+/** 集数网格每行列数。 */
+private const val EPISODE_COLUMNS = 4
+
+/** 简介默认折叠行数；超出时省略并出现"展开"。 */
+private const val SYNOPSIS_COLLAPSED_LINES = 3
 
 /**
- * 详情页：封面、简介、线路 Tab 与当前线路的集数网格（见 GLOSSARY.md「线路」「集」）。
- * 点选任意一集即回调 [onPlayEpisode]（携带全部线路与选中下标）进入播放。
+ * 详情页（全屏二级页）：Hero 背景封面/前景海报、标题与元信息、
+ * 可折叠简介、横向滚动线路 Tab 与按每 50 集分段的选集网格
+ * （见 GLOSSARY.md「线路」「集」「影片详情」）。
+ *
+ * - 顶部返回按钮调用 [onBack]；
+ * - 点选任意一集回调 [onPlayEpisode]（携带全部线路与选中下标）进入播放；
+ * - 加载中、加载失败（[onRetry] 重试）、空详情、无可播放线路均有明确提示。
  */
 @Composable
 fun DetailScreen(
     controller: DetailController,
     onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
     onRetry: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
+    val detail = state.detail
+    val title = detail?.title ?: stringResource(R.string.nav_detail)
 
     when {
-        state.loading -> CenteredHint {
-            CircularProgressIndicator()
-            Text(
-                text = stringResource(R.string.detail_loading),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 12.dp),
-            )
+        state.loading -> DetailStateLayout(title = title, onBack = onBack) {
+            LoadingHint()
         }
 
-        state.error -> CenteredHint {
-            Text(
-                text = stringResource(R.string.detail_error_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = stringResource(R.string.detail_error_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(vertical = 8.dp),
-            )
-            Button(onClick = onRetry) { Text(stringResource(R.string.config_retry)) }
+        state.error -> DetailStateLayout(title = title, onBack = onBack) {
+            ErrorHint(onRetry = onRetry)
         }
 
-        state.detail == null -> CenteredHint {
-            Text(
-                text = stringResource(R.string.detail_empty),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        detail == null -> DetailStateLayout(title = title, onBack = onBack) {
+            EmptyHint()
         }
 
-        else -> {
-            val detail = state.detail ?: return@DetailScreen
-            val selectedLine = state.selectedLine
-            // 整页单一滚动容器：简介再长也不会把线路 Tab 与集数网格挤出屏幕
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AsyncImage(
-                        model = detail.posterUrl,
-                        contentDescription = detail.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth(0.45f)
-                            .aspectRatio(2f / 3f)
-                            .align(Alignment.CenterHorizontally)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                    )
-                    Text(
-                        text = detail.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    val meta = listOfNotNull(detail.year, detail.category, detail.remarks)
-                        .joinToString(" · ")
-                    if (meta.isNotEmpty()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    detail.synopsis?.let { synopsis ->
-                        Text(
-                            text = synopsis,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        else -> DetailContent(
+            detail = detail,
+            state = state,
+            onSelectLine = controller::selectLine,
+            onPlayEpisode = onPlayEpisode,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun DetailContent(
+    detail: MovieDetail,
+    state: DetailUiState,
+    onSelectLine: (Int) -> Unit,
+    onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val selectedLine = state.selectedLine
+    val synopsis = detail.synopsis?.takeIf { it.isNotBlank() }
+    val lineIndex = state.selectedLineIndex
+    val episodes = selectedLine?.episodes.orEmpty()
+    val ranges = episodeRanges(episodes.size)
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        item(key = "hero") {
+            DetailHero(detail = detail, onBack = onBack)
+        }
+
+        if (synopsis != null) {
+            item(key = "synopsis") {
+                SynopsisSection(synopsis = synopsis)
+            }
+        }
+
+        if (selectedLine == null || episodes.isEmpty()) {
+            item(key = "no-lines") {
+                NoPlayableLines()
+            }
+        } else {
+            item(key = "line-tabs") {
+                LineTabs(
+                    lines = detail.lines,
+                    selectedIndex = lineIndex,
+                    onSelect = onSelectLine,
+                )
+            }
+            // 每段（50 集）是独立的 LazyColumn item：长剧集只构建可见段，不一次性铺满整页网格
+            ranges.forEach { range ->
+                if (ranges.size > 1) {
+                    item(key = "range-header-$lineIndex-${range.start}") {
+                        EpisodeRangeHeader(range = range)
                     }
                 }
-
-                if (detail.lines.isEmpty() || selectedLine == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.detail_no_playable_lines),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                } else {
-                    LineTabs(
-                        lines = detail.lines,
-                        selectedIndex = state.selectedLineIndex,
-                        onSelect = controller::selectLine,
-                    )
-                    EpisodeGrid(
-                        line = selectedLine,
+                item(key = "range-grid-$lineIndex-${range.start}") {
+                    EpisodeGridPage(
+                        episodes = episodes.subList(range.start, range.end),
+                        startIndex = range.start,
                         selectedIndex = state.selectedEpisodeIndex,
-                        onSelect = { index -> onPlayEpisode(detail.lines, state.selectedLineIndex, index) },
+                        onSelect = { index -> onPlayEpisode(detail.lines, lineIndex, index) },
                     )
+                }
+            }
+        }
+
+        item(key = "bottom-space") {
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/**
+ * Hero 头图：整宽封面做背景并叠加渐变压暗（底部过渡到页面背景色），
+ * 顶部悬浮返回与标题，底部为圆角前景海报、标题与元信息标签。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DetailHero(
+    detail: MovieDetail,
+    onBack: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(HERO_HEIGHT),
+    ) {
+        HeroBackdrop(posterUrl = detail.posterUrl)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.45f),
+                        0.6f to Color.Black.copy(alpha = 0.65f),
+                        0.88f to Color.Black.copy(alpha = 0.55f),
+                        1f to MaterialTheme.colorScheme.background,
+                    ),
+                ),
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            DetailTopBar(
+                title = detail.title,
+                onBack = onBack,
+                tint = Color.White,
+            )
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, bottom = 36.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                HeroPoster(posterUrl = detail.posterUrl, title = detail.title)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = detail.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = detailMetadata(detail.year, detail.category, detail.remarks)
+                    if (meta.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            meta.forEach { field -> MetaChip(text = field) }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/** 背景封面：无封面或加载失败时保留底层渐变占位，不出现空白块。 */
+@Composable
+private fun HeroBackdrop(posterUrl: String?) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                ),
+            ),
+    ) {
+        if (!posterUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = posterUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+                loading = {},
+                error = {},
+            )
+        }
+    }
+}
+
+/** 前景圆角海报；无封面或加载失败时显示占位图标。 */
+@Composable
+private fun HeroPoster(
+    posterUrl: String?,
+    title: String,
+) {
+    val posterModifier = Modifier
+        .width(HERO_POSTER_WIDTH)
+        .aspectRatio(2f / 3f)
+        .clip(MaterialTheme.shapes.medium)
+        .background(MaterialTheme.colorScheme.surfaceVariant)
+    if (!posterUrl.isNullOrBlank()) {
+        SubcomposeAsyncImage(
+            model = posterUrl,
+            contentDescription = stringResource(R.string.search_poster_desc, title),
+            contentScale = ContentScale.Crop,
+            modifier = posterModifier,
+            loading = { PosterPlaceholder(Modifier.fillMaxSize()) },
+            error = { PosterPlaceholder(Modifier.fillMaxSize()) },
+        )
+    } else {
+        PosterPlaceholder(posterModifier)
+    }
+}
+
+@Composable
+private fun PosterPlaceholder(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_poster_placeholder),
+            contentDescription = stringResource(R.string.search_poster_placeholder_desc),
+            modifier = Modifier.size(36.dp),
+        )
+    }
+}
+
+/** 单条元信息（年份/分类/备注）的半透明胶囊标签。 */
+@Composable
+private fun MetaChip(text: String) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = Color.White.copy(alpha = 0.18f),
+        contentColor = Color.White,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/** 顶部栏：返回按钮 + 单行标题；[tint] 使 Hero 上为白色、普通页面上为主题前景色。 */
+@Composable
+private fun DetailTopBar(
+    title: String,
+    onBack: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onBackground,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .padding(start = 4.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = stringResource(R.string.detail_back),
+                tint = tint,
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 4.dp),
+        )
+    }
+}
+
+/** 简介：默认折叠为 3 行，超出时点击文本或"展开/收起"切换；文字为空白时调用方不渲染本节。 */
+@Composable
+private fun SynopsisSection(synopsis: String) {
+    var expanded by rememberSaveable(synopsis) { mutableStateOf(false) }
+    var hasOverflow by remember(synopsis) { mutableStateOf(false) }
+    val toggleable = expanded || hasOverflow
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.detail_synopsis_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = synopsis,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (expanded) Int.MAX_VALUE else SYNOPSIS_COLLAPSED_LINES,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                if (!expanded) hasOverflow = result.hasVisualOverflow
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = toggleable) { expanded = !expanded },
+        )
+        if (toggleable) {
+            TextButton(
+                onClick = { expanded = !expanded },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (expanded) R.string.detail_synopsis_collapse
+                        else R.string.detail_synopsis_expand,
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+}
+
+/** 线路 Tab：线路较多时横向滚动，当前线路以主色高亮。 */
 @Composable
 private fun LineTabs(
     lines: List<PlayLine>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
 ) {
-    // 线路数量可能很多（同一影片常有多条采集线路），Tab 行横向滚动
     PrimaryScrollableTabRow(
         selectedTabIndex = selectedIndex,
-        edgePadding = 16.dp,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.primary,
+        edgePadding = 20.dp,
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         lines.forEachIndexed { index, line ->
+            val selected = index == selectedIndex
             Tab(
-                selected = index == selectedIndex,
+                selected = selected,
                 onClick = { onSelect(index) },
+                selectedContentColor = MaterialTheme.colorScheme.primary,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 text = {
                     Text(
                         text = line.name,
                         style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
             )
@@ -189,72 +451,178 @@ private fun LineTabs(
     }
 }
 
-/**
- * 集数网格。用 [FlowRow] 而非 LazyVerticalGrid：详情页整体在一个
- * verticalScroll 容器内，嵌套可滚动列表会因高度无界而塌成 0dp。
- */
-@OptIn(ExperimentalLayoutApi::class)
+/** 分段标题（仅在多段即超过 50 集时显示）："第 1-50 集"。 */
 @Composable
-private fun EpisodeGrid(
-    line: PlayLine,
+private fun EpisodeRangeHeader(range: EpisodeRange) {
+    Text(
+        text = stringResource(R.string.detail_episode_range, range.start + 1, range.end),
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/**
+ * 一页集数网格（最多 50 集，4 列）：每行显式补齐空位，
+ * 末行不满时各格仍与上方列对齐。
+ */
+@Composable
+private fun EpisodeGridPage(
+    episodes: List<Episode>,
+    startIndex: Int,
     selectedIndex: Int?,
     onSelect: (Int) -> Unit,
 ) {
-    FlowRow(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = 4,
     ) {
-        line.episodes.forEachIndexed { index, episode ->
-            EpisodeCell(
-                episode = episode,
-                selected = index == selectedIndex,
-                onClick = { onSelect(index) },
-            )
+        episodes.chunked(EPISODE_COLUMNS).forEachIndexed { rowOffset, rowEpisodes ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowEpisodes.forEachIndexed { column, episode ->
+                    val index = startIndex + rowOffset * EPISODE_COLUMNS + column
+                    EpisodeCell(
+                        episode = episode,
+                        selected = index == selectedIndex,
+                        onClick = { onSelect(index) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(EPISODE_COLUMNS - rowEpisodes.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun RowScope.EpisodeCell(
+private fun EpisodeCell(
     episode: Episode,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Box(
-        modifier = Modifier
-            .weight(1f)
+        modifier = modifier
             .height(44.dp)
             .clip(MaterialTheme.shapes.small)
             .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
             )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = episode.name,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-            else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+}
+
+/** 无可播放线路：卡片式居中提示，不让用户对着空白区困惑。 */
+@Composable
+private fun NoPlayableLines() {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Text(
+            text = stringResource(R.string.detail_no_playable_lines),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
         )
     }
 }
 
 @Composable
-private fun CenteredHint(content: @Composable () -> Unit) {
+private fun LoadingHint() {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CircularProgressIndicator()
+        Text(
+            text = stringResource(R.string.detail_loading),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ErrorHint(onRetry: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = stringResource(R.string.detail_error_title),
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = stringResource(R.string.detail_error_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+        )
+        Button(onClick = onRetry) {
+            Text(stringResource(R.string.config_retry))
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint() {
+    Text(
+        text = stringResource(R.string.detail_empty),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** 加载/失败/空详情的通用布局：保留顶部返回与标题，内容居中。 */
+@Composable
+private fun DetailStateLayout(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .background(MaterialTheme.colorScheme.background),
     ) {
-        content()
+        DetailTopBar(title = title, onBack = onBack)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
     }
 }

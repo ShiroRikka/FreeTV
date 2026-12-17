@@ -158,6 +158,7 @@ fun FreeTvNavHost(
                             navController.navigate(SecondaryDestination.Player)
                         },
                         onRetry = { source?.let { detailController.open(it, vodId) } },
+                        onBack = { navController.popBackStack() },
                     )
                     LaunchedEffect(sourceApi, vodId, source) {
                         if (source != null) {
