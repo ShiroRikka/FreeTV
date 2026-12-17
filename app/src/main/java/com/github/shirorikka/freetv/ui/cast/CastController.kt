@@ -90,24 +90,28 @@ class CastController(
         }
     }
 
+    /** 把 [url] 推给 [device]；网络异常按"设备没接受"处理，不崩到 UI。 */
+    private suspend fun push(device: CastDevice, url: String, title: String?): Boolean = try {
+        castApi.cast(device, url, title)
+    } catch (cause: CancellationException) {
+        throw cause
+    } catch (cause: Exception) {
+        false
+    }
+
     /** 直投：把播放源原地址交给电视自己拉流。 */
     private suspend fun castDirect(device: CastDevice, url: String, title: String?) {
         coroutineContext.ensureActive()
-        val accepted = try {
-            castApi.cast(device, url, title)
-        } catch (cause: CancellationException) {
-            throw cause
-        } catch (cause: Exception) {
-            false // 网络异常按"设备没接受"处理，不崩到 UI
-        }
+        val accepted = push(device, url, title)
         // 投屏请求可能已被新的 castTo/stop 取消：别再覆盖更新的状态
         coroutineContext.ensureActive()
         if (!accepted) {
             _state.update { CastLogic.castFailed(it) }
             return
         }
-        // 已投出的若是中转投屏，直投成功后停掉本机代理与前台服务，避免后台常驻
-        if (_state.value.active?.mode == CastMode.Relay) relayProxy.stop()
+        // 直投成功后停掉仍在跑的中转代理与前台服务（没有时是空操作）：
+        // 包括已投出的是中转、或上一次中转请求被取消后残留的代理
+        relayProxy.stop()
         _state.update { CastLogic.castSucceeded(it, device, url) }
     }
 
@@ -129,13 +133,7 @@ class CastController(
             _state.update { CastLogic.relayUnavailable(it) }
             return
         }
-        val accepted = try {
-            castApi.cast(device, proxiedUrl, title)
-        } catch (cause: CancellationException) {
-            throw cause
-        } catch (cause: Exception) {
-            false
-        }
+        val accepted = push(device, proxiedUrl, title)
         coroutineContext.ensureActive()
         if (accepted) {
             _state.update {

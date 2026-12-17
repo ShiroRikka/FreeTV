@@ -305,13 +305,7 @@ private fun CastPanel(
             }
         }
         Text(
-            text = stringResource(
-                if (cast.mode == CastMode.Relay) {
-                    R.string.cast_relay_note
-                } else {
-                    R.string.cast_direct_note
-                },
-            ),
+            text = stringResource(cast.mode.noteRes()),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -381,6 +375,18 @@ private fun CastMode.labelRes(): Int = when (this) {
     CastMode.Relay -> R.string.cast_mode_relay
 }
 
+/** 面板里选中该模式时展示的说明/代价提示。 */
+private fun CastMode.noteRes(): Int = when (this) {
+    CastMode.Direct -> R.string.cast_direct_note
+    CastMode.Relay -> R.string.cast_relay_note
+}
+
+/** 已投出状态条的标题文案。 */
+private fun CastMode.statusRes(): Int = when (this) {
+    CastMode.Direct -> R.string.cast_status
+    CastMode.Relay -> R.string.cast_relay_status
+}
+
 @Composable
 private fun CastDeviceRow(
     device: CastDevice,
@@ -429,14 +435,7 @@ private fun CastStatusBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = stringResource(
-                if (active.mode == CastMode.Relay) {
-                    R.string.cast_relay_status
-                } else {
-                    R.string.cast_status
-                },
-                active.device.name,
-            ),
+            text = stringResource(active.mode.statusRes(), active.device.name),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )

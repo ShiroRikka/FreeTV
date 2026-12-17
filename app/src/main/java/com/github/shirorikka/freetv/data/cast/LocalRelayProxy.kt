@@ -36,18 +36,18 @@ import java.util.concurrent.TimeUnit
  *   Referer（防盗链通常校验 Referer 是否来自自己的域名）；
  * - 上游返回 m3u8 时重写其中所有 URI（变体播放列表、分片、密钥等）为新的
  *   代理地址；分片等二进制资源直接流式透传；
- * - 只代理本次投屏地址及其播放列表里引用到的资源（每次重投重置白名单），
- *   并用随机会话 token 挡住局域网内其他设备的随意探测，避免成为开放代理；
+ * - 只代理本次会话投屏过的地址及其播放列表里引用到的资源（同会话内累积，
+ *   重新投屏失败不会打断仍在播放的旧线路），并用随机会话 token 挡住局域网内
+ *   其他设备的随意探测，避免成为开放代理；
  * - 中转期间启动 [RelayCastService] 前台服务保活，停止时一并停止。
  *
  * 这一层是 spec Testing Decisions 明确不做自动化测试的集成部分，按手动验证
  * 清单在真机上验证。
  */
-class LocalRelayProxy(
-    private val context: Context,
-    private val client: OkHttpClient = defaultClient(),
-) : RelayProxy {
+class LocalRelayProxy(context: Context) : RelayProxy {
 
+    private val context: Context = context.applicationContext
+    private val client: OkHttpClient = defaultClient()
     private val lock = Any()
     private var server: RelayServer? = null
 
@@ -65,20 +65,22 @@ class LocalRelayProxy(
                 val host = localIpv4Host() ?: return@withContext null
                 val current = server
                 if (current != null && current.host == host) {
-                    return@withContext current.register(mediaUrl)
+                    // 系统可能在 dataSync 前台服务时限后回收服务；每次重投都重新确保它在运行
+                    if (!ensureServiceRunning()) return@withContext null
+                    return@withContext current.retarget(mediaUrl)
                 }
                 // 网络变化导致局域网 IP 变了：旧地址电视已拉不到，重建监听
                 current?.stop()
                 server = null
+                if (!ensureServiceRunning()) {
+                    stopRelayService()
+                    return@withContext null
+                }
                 try {
-                    ContextCompat.startForegroundService(
-                        context,
-                        Intent(context, RelayCastService::class.java),
-                    )
                     val started = RelayServer(host, client)
                     started.start()
                     server = started
-                    started.register(mediaUrl)
+                    started.retarget(mediaUrl)
                 } catch (cause: Exception) {
                     stopRelayService()
                     null
@@ -95,6 +97,16 @@ class LocalRelayProxy(
             server = null
             if (hadServer) stopRelayService()
         }
+    }
+
+    private fun ensureServiceRunning(): Boolean = try {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, RelayCastService::class.java),
+        )
+        true
+    } catch (cause: Exception) {
+        false
     }
 
     private fun stopRelayService() {
@@ -131,8 +143,19 @@ class LocalRelayProxy(
             ?: candidates.firstOrNull()?.second
     }
 
-    private companion object {
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+    companion object {
+        @Volatile
+        private var instance: LocalRelayProxy? = null
+
+        /**
+         * 进程内共享的单例：Activity 因旋转重建时，代理与前台服务必须继续存活，
+         * 否则电视上的中转流会被打断；退出应用时由 MainActivity 调用 [stop]。
+         */
+        fun shared(context: Context): LocalRelayProxy = synchronized(this) {
+            instance ?: LocalRelayProxy(context.applicationContext).also { instance = it }
+        }
+
+        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -171,13 +194,11 @@ private class RelayServer(
     }
 
     /**
-     * 把 [mediaUrl] 设为当前转发目标并按需重置白名单，返回电视可拉取的代理地址。
+     * 把 [mediaUrl] 设为当前转发目标并加入白名单，返回电视可拉取的代理地址。
+     * 白名单同一会话内只增不减：重新投屏失败时电视仍在拉旧线路，清空会打断它。
      */
-    fun register(mediaUrl: String): String {
-        synchronized(allowed) {
-            allowed.clear()
-            allowed.add(mediaUrl)
-        }
+    fun retarget(mediaUrl: String): String {
+        allowed.add(mediaUrl)
         return proxiedUrl(mediaUrl)
     }
 
@@ -230,17 +251,17 @@ private class RelayServer(
             val method = parts.getOrNull(0)?.uppercase()
             val target = parts.getOrNull(1)
             if (method == null || target == null) {
-                writeSimple(output, 400, "Bad Request", emptyList(), ByteArray(0), headOnly = false)
+                writeSimple(output, 400, emptyList(), ByteArray(0), headOnly = false)
                 return
             }
             val headers = readHeaders(input)
             if (method != "GET" && method != "HEAD") {
-                writeSimple(output, 405, "Method Not Allowed", emptyList(), ByteArray(0), method == "HEAD")
+                writeSimple(output, 405, emptyList(), ByteArray(0), method == "HEAD")
                 return
             }
             val upstream = decodeTarget(target.substringBefore('?'))
             if (upstream == null || !isAllowed(upstream)) {
-                writeSimple(output, 403, "Forbidden", emptyList(), ByteArray(0), method == "HEAD")
+                writeSimple(output, 403, emptyList(), ByteArray(0), method == "HEAD")
                 return
             }
             proxyToUpstream(upstream, method == "HEAD", headers["range"], output)
@@ -313,7 +334,7 @@ private class RelayServer(
     private fun isAllowed(target: String): Boolean = allowed.contains(target)
 
     /** 把播放列表引用的资源登记进白名单并换成代理地址。 */
-    private fun registerResolved(url: HttpUrl): String {
+    private fun allowAndProxy(url: HttpUrl): String {
         val raw = url.toString()
         allowed.add(raw)
         return proxiedUrl(raw)
@@ -327,7 +348,7 @@ private class RelayServer(
     ) {
         val httpUrl = target.toHttpUrlOrNull()
         if (httpUrl == null) {
-            writeSimple(output, 400, "Bad Request", emptyList(), ByteArray(0), headOnly)
+            writeSimple(output, 400, emptyList(), ByteArray(0), headOnly)
             return
         }
         val request = Request.Builder()
@@ -341,7 +362,7 @@ private class RelayServer(
         client.newCall(request).execute().use { response ->
             val body = response.body
             if (body == null) {
-                writeSimple(output, 502, "Bad Gateway", emptyList(), ByteArray(0), headOnly)
+                writeSimple(output, 502, emptyList(), ByteArray(0), headOnly)
                 return
             }
             val finalUrl = response.request.url.toString()
@@ -351,7 +372,6 @@ private class RelayServer(
                 writeSimple(
                     output = output,
                     code = response.code,
-                    reason = reasonPhrase(response.code),
                     headers = listOf(
                         "Content-Type" to "application/vnd.apple.mpegurl",
                         "Cache-Control" to "no-store",
@@ -417,9 +437,9 @@ private class RelayServer(
                 trimmed.startsWith("#") -> uriAttribute.replace(line) { match ->
                     val resolved = resolve(base, match.groupValues[1])
                         ?: return@replace match.value
-                    "URI=\"${registerResolved(resolved)}\""
+                    "URI=\"${allowAndProxy(resolved)}\""
                 }
-                else -> resolve(base, trimmed)?.let(::registerResolved) ?: trimmed
+                else -> resolve(base, trimmed)?.let(::allowAndProxy) ?: trimmed
             }
         }
     }
@@ -467,7 +487,6 @@ private class RelayServer(
     private fun writeSimple(
         output: BufferedOutputStream,
         code: Int,
-        reason: String,
         headers: List<Pair<String, String>>,
         body: ByteArray,
         headOnly: Boolean,
@@ -475,7 +494,7 @@ private class RelayServer(
         writeHead(
             output,
             code,
-            reason,
+            reasonPhrase(code),
             headers + ("Content-Length" to body.size.toString()),
         )
         if (!headOnly && body.isNotEmpty()) output.write(body)

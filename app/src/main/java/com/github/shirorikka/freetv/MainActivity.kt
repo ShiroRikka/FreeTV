@@ -48,8 +48,9 @@ class MainActivity : ComponentActivity() {
         // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
         val castApi = UpnpDlnaCastApi(this)
         this.castApi = castApi
-        // 中转投屏的本机代理：首次投出时才启动监听与前台服务，随 Activity 销毁停止
-        val relayProxy = LocalRelayProxy(applicationContext)
+        // 中转投屏的本机代理：首次投出时才启动监听与前台服务；进程内共享，
+        // 旋转屏幕重建 Activity 时继续为电视供流
+        val relayProxy = LocalRelayProxy.shared(applicationContext)
         this.relayProxy = relayProxy
         val castController = CastController(castApi, relayProxy)
         val playerController = PlayerController(castController)
@@ -72,9 +73,9 @@ class MainActivity : ComponentActivity() {
         // Activity 一起重建，电视上的直投本身不受影响（电视自己拉流）。
         castApi?.shutdown()
         castApi = null
-        // 中转代理与前台服务一并停止：Activity 重建后投屏状态已清空，
-        // 留着代理只会让电视继续拉一个应用已不认识的会话
-        relayProxy?.stop()
+        // 中转代理与前台服务是进程级的：旋转重建时不能停，否则电视上的中转流
+        // 会被打断；只有真正离开应用（finish）才停掉，避免后台常驻。
+        if (isFinishing) relayProxy?.stop()
         relayProxy = null
         super.onDestroy()
     }

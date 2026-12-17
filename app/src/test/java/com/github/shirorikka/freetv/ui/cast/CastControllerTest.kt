@@ -258,7 +258,10 @@ class CastControllerTest {
         assertTrue(state.castConnected)
     }
 
-    /** 直投不启动中转代理，推给电视的仍是播放源原地址。 */
+    /**
+     * 直投不启动中转代理，推给电视的仍是播放源原地址；成功后会通知代理停止，
+     * 清掉可能残留的中转会话（没有运行时是空操作）。
+     */
     @Test
     fun directCastDoesNotStartRelayProxy() = runTest {
         val api = ScriptedDlnaCastApi(devices = listOf(tv))
@@ -274,7 +277,7 @@ class CastControllerTest {
         assertTrue(relay.requestedUrls.isEmpty())
         assertEquals(CastMode.Direct, state.active?.mode)
         assertEquals("https://a/1.m3u8", state.active?.url)
-        assertEquals(0, relay.stopCalls)
+        assertEquals(1, relay.stopCalls)
     }
 
     /** 中转代理无法启动：面板给出明确原因，不调用 DLNA，也不假装投出。 */
