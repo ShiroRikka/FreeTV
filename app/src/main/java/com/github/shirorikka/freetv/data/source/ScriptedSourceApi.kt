@@ -10,6 +10,13 @@ class ScriptedSourceApi(
 
     class UnknownUrlException(url: String) : Exception("No scripted response for URL: $url")
 
-    override suspend fun fetch(url: String): String =
-        responses[url] ?: throw UnknownUrlException(url)
+    private val _fetchedUrls = mutableListOf<String>()
+
+    /** 已调用 [fetch] 的 URL 记录（含未脚本化而失败的调用），供测试断言拉取行为。 */
+    val fetchedUrls: List<String> get() = _fetchedUrls.toList()
+
+    override suspend fun fetch(url: String): String {
+        _fetchedUrls += url
+        return responses[url] ?: throw UnknownUrlException(url)
+    }
 }

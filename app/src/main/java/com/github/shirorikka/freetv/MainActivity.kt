@@ -4,6 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.github.shirorikka.freetv.data.config.SharedPrefsConfigStore
+import com.github.shirorikka.freetv.data.config.SourceConfigRepository
+import com.github.shirorikka.freetv.data.source.OkHttpSourceApi
+import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
 import com.github.shirorikka.freetv.ui.theme.FreeTVTheme
 
@@ -11,9 +15,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // 简单对象图：SourceApi seam 的生产实现 + 薄持久化，无 DI 框架。
+        val prefs = getSharedPreferences("freetv_config", MODE_PRIVATE)
+        val controller = ConfigController(
+            SourceConfigRepository(
+                sourceApi = OkHttpSourceApi(),
+                store = SharedPrefsConfigStore(prefs),
+            ),
+        )
+
         setContent {
             FreeTVTheme {
-                FreeTvNavHost()
+                FreeTvNavHost(controller)
             }
         }
     }

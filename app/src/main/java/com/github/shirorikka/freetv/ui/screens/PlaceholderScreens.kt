@@ -47,6 +47,3 @@ fun DetailScreen() = PlaceholderScreen(R.string.screen_detail_title, R.string.sc
 
 @Composable
 fun PlayerScreen() = PlaceholderScreen(R.string.screen_player_title, R.string.screen_placeholder_hint)
-
-@Composable
-fun ConfigScreen() = PlaceholderScreen(R.string.screen_config_title, R.string.screen_placeholder_hint)
