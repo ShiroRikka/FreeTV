@@ -1,6 +1,5 @@
 package com.github.shirorikka.freetv.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,26 +35,31 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.search.AggregatedMovie
 import com.github.shirorikka.freetv.data.search.MovieOpenTarget
 import com.github.shirorikka.freetv.data.search.SourceFailureReason
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
+import com.github.shirorikka.freetv.data.user.Favorite
+import com.github.shirorikka.freetv.data.user.FavoriteKey
+import com.github.shirorikka.freetv.ui.components.FavoriteToggleButton
+import com.github.shirorikka.freetv.ui.components.PosterImage
+import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.favorites.favoriteForOpenEntry
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
 
@@ -73,13 +76,19 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
  * 在状态区汇总为“失败 N”，展开后列出失败源名称、原因类别与单源重试入口；
  * 全部源无结果/全部源失败/部分源失败时均有明确提示。封面缺失或加载失败
  * 显示占位图；点击卡片回调 [onOpenMovie] 进入详情页（附带同片其他源候选）。
+ * 每张卡片左下角的爱心按钮切换该卡片当前打开条目（默认源；按源过滤时为过滤源）
+ * 的收藏状态（issue #29）：键为该源 api + vodId，与从卡片进入详情的主源一致；
+ * 状态来自共享的 [FavoritesController]，与详情页、收藏 Tab 实时同步。
  */
 @Composable
 fun SearchScreen(
     controller: SearchController,
+    favoritesController: FavoritesController,
     onOpenMovie: (MovieOpenTarget) -> Unit,
 ) {
     val state by controller.state.collectAsState()
+    val favorites by favoritesController.favorites.collectAsState()
+    val favoriteKeys = remember(favorites) { favorites.mapTo(HashSet()) { it.key } }
     var keywordText by rememberSaveable { mutableStateOf("") }
     var failuresExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -128,9 +137,11 @@ fun SearchScreen(
         SearchBody(
             state = state,
             failuresExpanded = failuresExpanded,
+            favoriteKeys = favoriteKeys,
             onToggleFailures = { failuresExpanded = !failuresExpanded },
             onRetrySource = controller::retrySource,
             onSelectSource = controller::setSourceFilter,
+            onToggleFavorite = favoritesController::toggleFavorite,
             onOpenMovie = onOpenMovie,
         )
     }
@@ -181,9 +192,11 @@ private fun ExactMatchToggle(
 private fun ColumnScope.SearchBody(
     state: SearchUiState,
     failuresExpanded: Boolean,
+    favoriteKeys: Set<FavoriteKey>,
     onToggleFailures: () -> Unit,
     onRetrySource: (PlaySource) -> Unit,
     onSelectSource: (PlaySource?) -> Unit,
+    onToggleFavorite: (Favorite) -> Unit,
     onOpenMovie: (MovieOpenTarget) -> Unit,
 ) {
     val aggregate = state.aggregate
@@ -283,9 +296,12 @@ private fun ColumnScope.SearchBody(
                         } else {
                             items(cards, key = { it.key }) { card ->
                                 val entry = card.openEntry(state.sourceFilter)
+                                val favorite = favoriteForOpenEntry(entry)
                                 AggregatedMovieCard(
                                     card = card,
                                     enabled = entry.movie.hasDetail,
+                                    isFavorite = favorite.key in favoriteKeys,
+                                    onToggleFavorite = { onToggleFavorite(favorite) },
                                     onClick = { onOpenMovie(card.openTarget(state.sourceFilter)) },
                                 )
                             }
@@ -432,12 +448,15 @@ private fun SourceFilterRow(
 /**
  * 聚合影片海报卡片：2:3 封面（缺失/加载失败显示占位图）、右上角“N 个源”角标、
  * 片名、年份/备注（均缺失时隐藏）与最大集数。当前打开条目缺少影片 ID 时禁用点击
- * 并提示（见 issue #20）。
+ * 并提示（见 issue #20）。左下角为收藏切换按钮（issue #29）：实心暖红爱心表示
+ * 已收藏，空心表示未收藏；按钮自身消费点击，不会误触卡片进入详情。
  */
 @Composable
 private fun AggregatedMovieCard(
     card: AggregatedMovie,
     enabled: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -461,6 +480,16 @@ private fun AggregatedMovieCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp),
+                )
+                FavoriteToggleButton(
+                    isFavorite = isFavorite,
+                    onToggle = onToggleFavorite,
+                    enabled = enabled,
+                    inactiveTint = Color.White,
+                    onScrim = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp),
                 )
             }
             Column(
@@ -503,23 +532,6 @@ private fun AggregatedMovieCard(
     }
 }
 
-/** 2:3 封面；posterUrl 为 null 或 Coil 加载失败时显示占位图标而非空白。 */
-@Composable
-private fun PosterImage(posterUrl: String?, title: String) {
-    if (posterUrl != null) {
-        SubcomposeAsyncImage(
-            model = posterUrl,
-            contentDescription = stringResource(R.string.search_poster_desc, title),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            loading = { PosterPlaceholder(Modifier.fillMaxSize()) },
-            error = { PosterPlaceholder(Modifier.fillMaxSize()) },
-        )
-    } else {
-        PosterPlaceholder(Modifier.fillMaxSize())
-    }
-}
-
 /** 封面右上角“N 个源”角标：参与聚合的播放源数量。 */
 @Composable
 private fun SourceCountBadge(
@@ -552,20 +564,6 @@ private fun EpisodeCountBadge(episodeCount: Int) {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun PosterPlaceholder(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_poster_placeholder),
-            contentDescription = stringResource(R.string.search_poster_placeholder_desc),
-            modifier = Modifier.size(32.dp),
         )
     }
 }
