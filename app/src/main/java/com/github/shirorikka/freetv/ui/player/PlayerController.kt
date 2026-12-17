@@ -38,6 +38,12 @@ import kotlinx.coroutines.launch
  * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
  * 本类只负责在正确时机通知"播的内容换了"。
  *
+ * 投屏与本地播放共存（issue #35）：播放页观察投屏状态变化后在投屏成功/停止时
+ * 调用 [onCastActiveChanged]。投屏开始/投屏中本地播放器保持暂停（换集、换线、
+ * 自动下一集只加载新媒体不播放，[loadCurrent] 用 playWhenReady = false）；
+ * 停止投屏后按投屏前是否在播恢复播放，原本暂停/失败/结束时保持暂停并提示
+ * 可继续播放（[PlayerUiState.castStopHint]，[dismissCastStopHint] 清除）。
+ *
  * 断点续播与播放记录（issue #34）：[start] 携带 [PlaybackMovieInfo] 时，
  * - 读取（[UserDataStore] 中按源 api + vodId 唯一的 [PlayRecord]）与当前集匹配的
  *   未完成记录，在播放器 READY 后 seek 到记录位置（只应用一次；用户手动 seek、
@@ -159,6 +165,10 @@ class PlayerController(
             autoNextEpisode = currentAutoNext,
             locked = false,
             controlsVisible = true,
+            // 投屏状态由应用级 CastController 持有：进入播放页时仍在投屏则只加载不播放
+            castActive = castController.state.value.castConnected,
+            wasPlayingBeforeCast = false,
+            castStopHint = CastStopHint.None,
         )
         movieInfo = movie?.normalizedOrNull()
         lastPersistedRecord = null
@@ -212,7 +222,7 @@ class PlayerController(
 
     /** 用户点击"重试并切换线路"：切到下一条未失败线路并重新加载。 */
     fun retryAndSwitchLine() {
-        _state.value = PlayerLogic.retryAndSwitchLine(_state.value)
+        _state.value = PlayerLogic.dismissCastStopHint(PlayerLogic.retryAndSwitchLine(_state.value))
         if (_state.value.allLinesFailed) {
             // 全部线路失败：没有可重试的地址，停播并保留明确失败提示
             player?.stop()
@@ -235,7 +245,7 @@ class PlayerController(
      */
     private fun handlePlaybackEnded() {
         val outcome = PlayerLogic.onPlaybackEnded(_state.value)
-        _state.value = outcome.state
+        _state.value = PlayerLogic.dismissCastStopHint(outcome.state)
         when (outcome) {
             is PlaybackEndOutcome.AutoAdvance -> {
                 clearPendingResume()
@@ -256,12 +266,14 @@ class PlayerController(
      * 播放记录同步重置为当前集位置 0、未完成，再次播完仍按当前自动下一集开关处理。
      */
     fun replay() {
-        _state.value = PlayerLogic.replay(_state.value)
+        _state.value = PlayerLogic.dismissCastStopHint(PlayerLogic.replay(_state.value))
         clearPendingResume()
         resetProgressRecord()
         lastPeriodicSaveAtMs = nowMillis()
         val target = player ?: return
         target.seekTo(0L)
+        // 投屏期间本地保持暂停：只重置进度与结束态，不启动本地播放
+        if (_state.value.castActive) return
         target.play()
         _state.update { PlayerLogic.setPlaying(it, true) }
     }
@@ -279,7 +291,9 @@ class PlayerController(
         val line = current.currentLine ?: return
         if (line.episodeAt(episodeIndex) == null) return
         if (episodeIndex == current.episodeIndex && !current.showError) return
-        _state.value = PlayerLogic.closePanel(PlayerLogic.selectEpisode(current, episodeIndex))
+        _state.value = PlayerLogic.dismissCastStopHint(
+            PlayerLogic.closePanel(PlayerLogic.selectEpisode(current, episodeIndex)),
+        )
         clearPendingResume()
         resetProgressRecord()
         notifyCastMedia()
@@ -297,7 +311,7 @@ class PlayerController(
         val line = current.lines.getOrNull(lineIndex) ?: return
         if (line.episodes.isEmpty()) return
         if (lineIndex == current.lineIndex) return
-        _state.value = PlayerLogic.selectLine(current, lineIndex)
+        _state.value = PlayerLogic.dismissCastStopHint(PlayerLogic.selectLine(current, lineIndex))
         clearPendingResume()
         resetProgressRecord()
         notifyCastMedia()
@@ -306,9 +320,20 @@ class PlayerController(
 
     // ---- 自定义控制层动作 ----
 
-    /** 播放/暂停：已播放则暂停并保存进度，否则播放；播完后再点从头开始。 */
+    /** 播放/暂停：已播放则暂停并保存进度，否则播放；播完后再点从头开始。投屏期间本地保持暂停。 */
     fun togglePlayPause() {
         val target = player ?: return
+        if (_state.value.castActive) {
+            // 投屏期间本地播放器必须暂停：忽略播放请求，异常在播时补一次暂停
+            if (target.isPlaying) {
+                target.pause()
+                _state.update { PlayerLogic.setPlaying(it, false) }
+                lastPeriodicSaveAtMs = null
+                saveCurrentProgress()
+            }
+            return
+        }
+        _state.update { PlayerLogic.dismissCastStopHint(it) }
         if (target.isPlaying) {
             target.pause()
             _state.update { PlayerLogic.setPlaying(it, false) }
@@ -433,6 +458,44 @@ class PlayerController(
     /** 切换选集/换源底部面板显隐；锁定状态下不可打开。 */
     fun togglePanel() {
         _state.update { PlayerLogic.togglePanel(it) }
+    }
+
+    // ---- 投屏与本地播放共存（issue #35） ----
+
+    /**
+     * 投屏状态变化（播放页观察 [CastController.state] 的 castConnected 后调用）：
+     * - 投屏开始：本地暂停并记住投屏前是否在播；
+     * - 停止投屏：投屏前在播且当前无错误/结束则恢复本地播放，否则保持暂停并提示
+     *   "可继续播放"（[PlayerUiState.castStopHint]）；
+     * - 重复通知幂等。投屏期间换集/换线/自动下一集只加载新媒体并保持暂停
+     *   （[loadCurrent] 按 [PlayerUiState.castActive] 设 playWhenReady = false）。
+     */
+    fun onCastActiveChanged(castActive: Boolean) {
+        val outcome = PlayerLogic.onCastActiveChanged(_state.value, castActive)
+        _state.value = outcome.state
+        when (outcome.localAction) {
+            CastLocalAction.None -> Unit
+            CastLocalAction.Pause -> {
+                player?.pause()
+                lastPeriodicSaveAtMs = null
+                saveCurrentProgress()
+            }
+            CastLocalAction.Resume -> {
+                val target = player
+                if (target != null) {
+                    target.play()
+                    lastPeriodicSaveAtMs = nowMillis()
+                } else {
+                    // 没有绑定播放器时无法真正恢复播放，退回"可继续播放"提示
+                    _state.update { it.copy(isPlaying = false, castStopHint = CastStopHint.CanResume) }
+                }
+            }
+        }
+    }
+
+    /** 清除停止投屏后的提示（用户已操作或 UI 自动消失计时到点）。 */
+    fun dismissCastStopHint() {
+        _state.update { PlayerLogic.dismissCastStopHint(it) }
     }
 
     // ---- 断点续播与播放记录（issue #34） ----
@@ -679,8 +742,10 @@ class PlayerController(
             lastMediaUrl = null
             return
         }
+        // 投屏期间只准备新媒体、不启动本地播放；停止投屏后由 onCastActiveChanged 恢复
+        val playWhenReady = !_state.value.castActive
         if (!reload && url == lastMediaUrl) {
-            target.playWhenReady = true
+            target.playWhenReady = playWhenReady
             return
         }
         lastMediaUrl = url
@@ -691,7 +756,7 @@ class PlayerController(
             .build()
         target.setMediaItem(item)
         target.prepare()
-        target.playWhenReady = true
+        target.playWhenReady = playWhenReady
     }
 
     /**

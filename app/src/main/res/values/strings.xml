@@ -156,6 +156,9 @@
     <string name="cast_relay_status">正在中转投屏到 %1$s</string>
     <string name="cast_relay_active_note">中转投屏中：手机须留在局域网且保持前台，灭屏/杀后台/离开会中断播放。</string>
     <string name="cast_relay_unavailable_hint">无法建立中转投屏，请确认手机已连接与电视相同的局域网 Wi-Fi 后重试。</string>
+    <string name="cast_local_paused">投屏中，本地播放已暂停</string>
+    <string name="cast_stopped_resumed">已停止投屏，已恢复本地播放</string>
+    <string name="cast_stopped_can_resume">已停止投屏，可继续播放</string>
 
     <string name="relay_service_title">中转投屏进行中</string>
     <string name="relay_service_text">手机须留在局域网且保持前台，灭屏/杀后台/离开会中断播放</string>

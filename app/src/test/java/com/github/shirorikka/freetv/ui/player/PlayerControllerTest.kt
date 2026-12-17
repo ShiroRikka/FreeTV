@@ -752,6 +752,272 @@ class PlayerControllerTest {
         assertEquals("https://b/2.m3u8", fake.mediaUrls.last())
     }
 
+    // ---- 投屏与本地播放共存（issue #35） ----
+
+    @Test
+    fun castingPausesLocalPlaybackAndStoppingResumesIt() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+        assertTrue(fake.playing)
+
+        // 真实流程：投屏成功 → 页面观察 castConnected 变化并通知控制器
+        cast.open()
+        cast.castTo(tv)
+        assertTrue(cast.state.value.castConnected)
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+
+        assertTrue(controller.state.value.castActive)
+        assertFalse(controller.state.value.isPlaying)
+        assertFalse(fake.playing)
+        assertFalse(fake.playWhenReady)
+        assertTrue(fake.calls.contains("pause"))
+
+        cast.stop()
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+
+        assertFalse(controller.state.value.castActive)
+        assertTrue(controller.state.value.isPlaying)
+        assertTrue(fake.playing)
+        assertEquals(CastStopHint.Resumed, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun stoppingCastAfterPausedPlaybackKeepsPausedAndShowsCanResumeHint() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+
+        controller.onCastActiveChanged(true)
+        assertTrue(fake.calls.contains("pause"))
+        assertFalse(fake.playing)
+
+        controller.onCastActiveChanged(false)
+
+        assertFalse(fake.calls.contains("play"))
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+
+        controller.dismissCastStopHint()
+        assertEquals(CastStopHint.None, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun switchingEpisodeWhileCastingPreparesNewMediaPausedAndResumesOnStop() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+        cast.open()
+        cast.castTo(tv)
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+        val preparesBefore = fake.prepareCount
+
+        controller.selectEpisode(1)
+
+        assertEquals("https://a/2.m3u8", fake.mediaUrls.last())
+        assertEquals(preparesBefore + 1, fake.prepareCount)
+        assertFalse(fake.playWhenReady)
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.castActive)
+        // 既有语义：切换线路/集后投屏媒体变化标记为过期，等待用户重新投屏
+        assertTrue(cast.state.value.needsRecast)
+
+        cast.stop()
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+
+        assertTrue(fake.playing)
+        assertTrue(fake.playWhenReady)
+        assertTrue(controller.state.value.isPlaying)
+        assertEquals(CastStopHint.Resumed, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun switchingLineWhileCastingKeepsLocalPausedAndKeepsCastStaleSemantics() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+        cast.open()
+        cast.castTo(tv)
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+
+        controller.selectLine(1)
+
+        assertEquals("https://b/1.m3u8", fake.mediaUrls.last())
+        assertFalse(fake.playWhenReady)
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertEquals("https://b/1.m3u8", cast.state.value.mediaUrl)
+        assertTrue(cast.state.value.needsRecast)
+        assertEquals("https://a/1.m3u8", cast.state.value.active?.url)
+
+        cast.stop()
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+        assertTrue(fake.playing)
+    }
+
+    @Test
+    fun castingDuringPlaybackFailureDoesNotAutoPlayAfterStop() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+        controller.onCastActiveChanged(true)
+        controller.onPlaybackFailed()
+        assertTrue(controller.state.value.showError)
+
+        controller.onCastActiveChanged(false)
+
+        assertFalse(fake.calls.contains("play"))
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.showError)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun stopCastAfterPlaybackEndedDoesNotAutoPlay() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1), 0, 1)
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+
+        controller.onCastActiveChanged(true)
+        controller.onCastActiveChanged(false)
+
+        assertFalse(fake.calls.contains("play"))
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.playbackEnded)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun togglePlayPauseDuringCastDoesNotStartLocalPlayback() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+        controller.onCastActiveChanged(true)
+        val callsBefore = fake.calls.size
+
+        controller.togglePlayPause()
+
+        assertEquals(callsBefore, fake.calls.size)
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.castActive)
+
+        // 停止投屏后按投屏前的播放状态恢复
+        controller.onCastActiveChanged(false)
+        assertTrue(fake.playing)
+        assertTrue(controller.state.value.isPlaying)
+    }
+
+    @Test
+    fun manualPlayAfterCastStopsClearsCanResumeHint() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        controller.onCastActiveChanged(true)
+        controller.onCastActiveChanged(false)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+
+        controller.togglePlayPause()
+
+        assertTrue(fake.playing)
+        assertTrue(controller.state.value.isPlaying)
+        assertEquals(CastStopHint.None, controller.state.value.castStopHint)
+    }
+
+    @Test
+    fun newPlaybackStartedWhileCastConnectedLoadsPausedUntilCastStops() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        cast.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        cast.open()
+        cast.castTo(tv)
+        assertTrue(cast.state.value.castConnected)
+
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+
+        assertTrue(controller.state.value.castActive)
+        assertFalse(fake.playWhenReady)
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+
+        // 页面首次组合通知当前已投屏：幂等，不误记为"投屏前在播"
+        controller.onCastActiveChanged(true)
+        cast.stop()
+        controller.onCastActiveChanged(cast.state.value.castConnected)
+
+        assertFalse(fake.calls.contains("play"))
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+
+        controller.togglePlayPause()
+        assertTrue(fake.playing)
+        assertTrue(controller.state.value.isPlaying)
+    }
+
+    @Test
+    fun replayDuringCastSeeksWithoutStartingLocalPlayback() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer(durationMs = 10_000, positionMs = 10_000)
+        controller.start(listOf(line1), 0, 1)
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        controller.onCastActiveChanged(true)
+
+        controller.replay()
+
+        assertEquals(0L, fake.positionMs)
+        assertFalse(fake.playing)
+        assertFalse(controller.state.value.isPlaying)
+        assertFalse(controller.state.value.playbackEnded)
+
+        controller.onCastActiveChanged(false)
+
+        assertFalse(fake.calls.contains("play"))
+        assertFalse(fake.playing)
+        assertEquals(CastStopHint.CanResume, controller.state.value.castStopHint)
+    }
+
     /** 动态代理实现 media3 [Player]：只实现控制器会调用的方法并记录调用。 */
     private class FakePlayer(
         var durationMs: Long = 0L,
