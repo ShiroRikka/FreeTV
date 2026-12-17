@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 暗色影院风：启动窗口也用暗色，避免冷启动白闪。 -->
-    <style name="Theme.FreeTV" parent="android:Theme.Material.NoActionBar">
-        <item name="android:colorBackground">@color/cinema_black</item>
+    <!-- 启动窗口跟随系统浅色：避免浅色模式冷启动黑闪。 -->
+    <style name="Theme.FreeTV" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorBackground">@color/window_background_light</item>
     </style>
 </resources>

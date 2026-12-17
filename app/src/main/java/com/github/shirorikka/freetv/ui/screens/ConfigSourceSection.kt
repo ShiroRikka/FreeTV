@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,11 +29,14 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.ConfigUiState
 
 /**
- * 播放源配置页：查看/修改配置 URL、手动刷新、展示已加载的播放源数量与列表；
+ * “我的 > 播放源”区块：查看/修改配置 URL、手动刷新、展示已加载的播放源数量与列表；
  * 从未成功加载且拉取失败时显示错误引导与重试入口。
  */
 @Composable
-fun ConfigScreen(controller: ConfigController) {
+fun ConfigSourceSection(
+    controller: ConfigController,
+    modifier: Modifier = Modifier,
+) {
     val state by controller.state.collectAsState()
     // 用户正在编辑时（dirty），异步加载完成不得覆盖输入框内容
     var urlText by rememberSaveable { mutableStateOf("") }
@@ -44,17 +46,9 @@ fun ConfigScreen(controller: ConfigController) {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = stringResource(R.string.screen_config_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
         OutlinedTextField(
             value = urlText,
             onValueChange = {
@@ -141,7 +135,7 @@ private fun ColumnScope.ConfigStatusBody(state: ConfigUiState, onRetry: () -> Un
     }
 }
 
-/** 错误引导 + 重试入口：配置页与全局横幅共用。 */
+/** 错误引导 + 重试入口：播放源区块与全局横幅共用。 */
 @Composable
 fun ConfigErrorGuidance(onRetry: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

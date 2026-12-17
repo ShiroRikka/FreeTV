@@ -2,11 +2,17 @@
     <string name="app_name">FreeTV</string>
 
     <string name="nav_search">搜索</string>
+    <string name="nav_favorites">收藏</string>
+    <string name="nav_mine">我的</string>
     <string name="nav_detail">详情</string>
     <string name="nav_player">播放</string>
     <string name="nav_config">配置</string>
 
     <string name="screen_search_title">聚合搜索</string>
+    <string name="screen_favorites_title">收藏</string>
+    <string name="favorites_empty">暂无收藏</string>
+    <string name="screen_mine_title">我的</string>
+    <string name="mine_sources_section">播放源</string>
     <string name="screen_config_title">播放源配置</string>
 
     <string name="config_url_label">配置 URL</string>

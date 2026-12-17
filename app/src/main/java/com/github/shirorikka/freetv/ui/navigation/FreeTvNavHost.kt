@@ -16,10 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.NavType
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.github.shirorikka.freetv.data.config.PlaySource
@@ -30,14 +31,16 @@ import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.screens.ConfigErrorGuidance
-import com.github.shirorikka.freetv.ui.screens.ConfigScreen
 import com.github.shirorikka.freetv.ui.screens.DetailScreen
+import com.github.shirorikka.freetv.ui.screens.FavoritesScreen
+import com.github.shirorikka.freetv.ui.screens.MineScreen
 import com.github.shirorikka.freetv.ui.screens.PlayerScreen
 import com.github.shirorikka.freetv.ui.screens.SearchScreen
 
 /**
- * 应用导航骨架：底部导航 + NavHost。冷启动时触发播放源配置加载；
- * 加载失败且无缓存时，在任意页面顶部显示错误引导与重试入口。
+ * 应用导航骨架：一级 Tab（搜索/收藏/我的）共用底栏；
+ * 详情与播放为全屏二级页，不显示底栏。冷启动时触发播放源配置加载；
+ * 加载失败且无缓存时，在播放源区块之外的页面顶部显示错误引导与重试入口。
  */
 @Composable
 fun FreeTvNavHost(
@@ -50,6 +53,9 @@ fun FreeTvNavHost(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val isTopLevel = currentDestination?.hierarchy?.any { destination ->
+        TopLevelDestination.entries.any { it.route == destination.route }
+    } == true
     val configState by configController.state.collectAsState()
 
     LaunchedEffect(configController) {
@@ -58,24 +64,26 @@ fun FreeTvNavHost(
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                TopLevelDestination.entries.forEach { destination ->
-                    val selected = currentDestination?.hierarchy
-                        ?.any { it.route == destination.route } == true
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            navController.navigate(destination.topLevelRoute) {
-                                popUpTo(navController.graph.startDestinationId) {
-                                    saveState = true
+            if (isTopLevel) {
+                NavigationBar {
+                    TopLevelDestination.entries.forEach { destination ->
+                        val selected = currentDestination?.hierarchy
+                            ?.any { it.route == destination.route } == true
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(destination.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
                                 }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(destination.icon, contentDescription = null) },
-                        label = { Text(stringResource(destination.labelRes)) },
-                    )
+                            },
+                            icon = { Icon(destination.icon, contentDescription = null) },
+                            label = { Text(stringResource(destination.labelRes)) },
+                        )
+                    }
                 }
             }
         },
@@ -85,17 +93,17 @@ fun FreeTvNavHost(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // 配置页自身已展示错误引导与重试，横幅避免重复
+            // “我的 > 播放源”自身已展示错误引导与重试，横幅避免重复
             if (configState.error != null && !configState.loading &&
-                currentDestination?.route != TopLevelDestination.Config.route
+                currentDestination?.route != TopLevelDestination.Mine.route
             ) {
-                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     ConfigErrorGuidance(onRetry = configController::refresh)
                 }
             }
             NavHost(
                 navController = navController,
-                startDestination = TopLevelDestination.Search.route,
+                startDestination = TopLevelDestination.start.route,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 composable(TopLevelDestination.Search.route) {
@@ -103,27 +111,33 @@ fun FreeTvNavHost(
                         controller = searchController,
                         onOpenMovie = { source: PlaySource, movie: SearchMovie ->
                             navController.navigate(
-                                TopLevelDestination.detailRoute(source.api, movie.vodId),
+                                SecondaryDestination.detailRoute(source.api, movie.vodId),
                             )
                         },
                     )
                 }
+                composable(TopLevelDestination.Favorites.route) {
+                    FavoritesScreen()
+                }
+                composable(TopLevelDestination.Mine.route) {
+                    MineScreen(configController)
+                }
                 composable(
-                    route = TopLevelDestination.Detail.route,
+                    route = SecondaryDestination.Detail,
                     arguments = listOf(
-                        navArgument(TopLevelDestination.ARG_SOURCE_API) {
+                        navArgument(SecondaryDestination.ARG_SOURCE_API) {
                             type = NavType.StringType
                         },
-                        navArgument(TopLevelDestination.ARG_VOD_ID) {
+                        navArgument(SecondaryDestination.ARG_VOD_ID) {
                             type = NavType.StringType
                         },
                     ),
                 ) { entry ->
-                    val sourceApi = TopLevelDestination.decode(
-                        entry.arguments?.getString(TopLevelDestination.ARG_SOURCE_API).orEmpty(),
+                    val sourceApi = SecondaryDestination.decode(
+                        entry.arguments?.getString(SecondaryDestination.ARG_SOURCE_API).orEmpty(),
                     )
-                    val vodId = TopLevelDestination.decode(
-                        entry.arguments?.getString(TopLevelDestination.ARG_VOD_ID).orEmpty(),
+                    val vodId = SecondaryDestination.decode(
+                        entry.arguments?.getString(SecondaryDestination.ARG_VOD_ID).orEmpty(),
                     )
                     val sourceConfig by configController.state.collectAsState()
                     val source = sourceConfig.config?.sources
@@ -133,7 +147,7 @@ fun FreeTvNavHost(
                         onPlayEpisode = { lines, lineIndex, episodeIndex ->
                             detailController.selectEpisode(episodeIndex)
                             playerController.start(lines, lineIndex, episodeIndex)
-                            navController.navigate(TopLevelDestination.Player.route)
+                            navController.navigate(SecondaryDestination.Player)
                         },
                         onRetry = { source?.let { detailController.open(it, vodId) } },
                     )
@@ -145,14 +159,13 @@ fun FreeTvNavHost(
                         }
                     }
                 }
-                composable(TopLevelDestination.Player.route) {
+                composable(SecondaryDestination.Player) {
                     PlayerScreen(
                         controller = playerController,
                         castController = castController,
                         onBack = { navController.popBackStack() },
                     )
                 }
-                composable(TopLevelDestination.Config.route) { ConfigScreen(configController) }
             }
         }
     }

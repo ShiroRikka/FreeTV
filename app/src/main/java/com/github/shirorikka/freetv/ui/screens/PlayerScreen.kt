@@ -566,7 +566,7 @@ private fun AdjusterPanel(
 private fun Modifier.card(horizontal: Dp, vertical: Dp): Modifier = this
     .fillMaxWidth()
     .padding(horizontal = horizontal, vertical = vertical)
-    .clip(RoundedCornerShape(8.dp))
+    .clip(MaterialTheme.shapes.medium)
     .background(MaterialTheme.colorScheme.surface)
     .padding(16.dp)
 
