@@ -3,6 +3,8 @@ package com.github.shirorikka.freetv.ui.detail
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.detail.DetailRepository
 import com.github.shirorikka.freetv.data.detail.MovieDetail
+import com.github.shirorikka.freetv.data.detail.PlayLine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,8 +32,7 @@ data class DetailUiState(
     val selectedEpisodeIndex: Int? = null,
 ) {
     /** 当前线路；无可播放线路时为 null。 */
-    val selectedLine: com.github.shirorikka.freetv.data.detail.PlayLine?
-        get() = detail?.lines?.getOrNull(selectedLineIndex)
+    val selectedLine: PlayLine? get() = detail?.lines?.getOrNull(selectedLineIndex)
 }
 
 /**
@@ -61,7 +62,7 @@ class DetailController(
             try {
                 val detail = repository.fetchDetail(source, movieId)
                 _state.value = DetailUiState(detail = detail)
-            } catch (cause: kotlinx.coroutines.CancellationException) {
+            } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
                 _state.update { it.copy(loading = false, error = true) }
@@ -69,8 +70,14 @@ class DetailController(
         }
     }
 
-    /** 重试最近一次失败的拉取。 */
-    fun retry(source: PlaySource, movieId: String) = open(source, movieId)
+    /**
+     * 无法打开详情：导航带过来的播放源已不在当前配置中（配置被替换/刷新），
+     * 或缺少 vod_id。直接置错误态，让用户看到明确提示而不是空白页。
+     */
+    fun failOpen() {
+        loadJob?.cancel()
+        _state.value = DetailUiState(error = true)
+    }
 
     /** 切换线路 Tab；下标非法时保持不变。 */
     fun selectLine(index: Int) {
@@ -92,9 +99,4 @@ class DetailController(
         }
     }
 
-    /** 清空状态（离开详情页时调用，避免下次进入闪现旧影片）。 */
-    fun clear() {
-        loadJob?.cancel()
-        _state.value = DetailUiState()
-    }
 }

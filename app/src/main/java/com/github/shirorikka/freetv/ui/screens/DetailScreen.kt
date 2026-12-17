@@ -5,14 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -73,7 +73,7 @@ fun DetailScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
-            Button(onClick = onRetry) { Text(stringResource(R.string.detail_retry)) }
+            Button(onClick = onRetry) { Text(stringResource(R.string.config_retry)) }
         }
 
         state.detail == null -> CenteredHint {
@@ -84,14 +84,17 @@ fun DetailScreen(
         }
 
         else -> {
-            val detail = state.detail!!
+            val detail = state.detail ?: return@DetailScreen
             val selectedLine = state.selectedLine
-            Column(modifier = Modifier.fillMaxSize()) {
-                // 上半：封面 + 简介，可滚动；下半：线路 Tab + 集数网格，独立滚动
+            // 整页单一滚动容器：简介再长也不会把线路 Tab 与集数网格挤出屏幕
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -111,9 +114,9 @@ fun DetailScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    if (detail.synopsis != null) {
+                    detail.synopsis?.let { synopsis ->
                         Text(
-                            text = detail.synopsis!!,
+                            text = synopsis,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -178,21 +181,26 @@ private fun LineTabs(
     }
 }
 
+/**
+ * 集数网格。用 [FlowRow] 而非 LazyVerticalGrid：详情页整体在一个
+ * verticalScroll 容器内，嵌套可滚动列表会因高度无界而塌成 0dp。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EpisodeGrid(
     line: PlayLine,
     selectedIndex: Int?,
     onSelect: (Int) -> Unit,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 88.dp),
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
+        maxItemsInEachRow = 4,
     ) {
-        itemsIndexed(line.episodes) { index, episode ->
+        line.episodes.forEachIndexed { index, episode ->
             EpisodeCell(
                 episode = episode,
                 selected = index == selectedIndex,
@@ -203,10 +211,14 @@ private fun EpisodeGrid(
 }
 
 @Composable
-private fun EpisodeCell(episode: Episode, selected: Boolean, onClick: () -> Unit) {
+private fun RowScope.EpisodeCell(
+    episode: Episode,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
-            .fillMaxWidth()
+            .weight(1f)
             .height(44.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(

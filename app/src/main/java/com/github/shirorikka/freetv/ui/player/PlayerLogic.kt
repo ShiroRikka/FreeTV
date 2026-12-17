@@ -2,7 +2,6 @@ package com.github.shirorikka.freetv.ui.player
 
 import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.PlayLine
-import com.github.shirorikka.freetv.data.detail.nextLineIndex
 
 /**
  * 播放页 UI 状态（纯数据，可在 JVM 上测）。
@@ -10,7 +9,7 @@ import com.github.shirorikka.freetv.data.detail.nextLineIndex
  * @param lines 全部播放线路，顺序与详情页线路 Tab 一致。
  * @param lineIndex 当前线路下标；null 表示无可播放线路。
  * @param episodeIndex 当前集下标；null 表示该线路下无集可选。
- * @param failedLines 已确认播放失败的线路下标集合。
+ * @param failedLines 已确认播放失败的线路下标集合；全部线路都在其中即"全部失败"。
  * @param showError 当前有未处理的播放失败——UI 显示错误 + 一键"重试并切换线路"。
  * @param allLinesFailed 全部线路都已失败——UI 显示明确失败提示，不再显示"重试并切换线路"。
  */
@@ -62,17 +61,19 @@ object PlayerLogic {
      */
     fun markCurrentLineFailed(state: PlayerUiState): PlayerUiState {
         val failedLine = state.lineIndex
-            ?: return state.copy(showError = true, allLinesFailed = state.lines.isEmpty())
+            ?: return state.copy(showError = true, allLinesFailed = true)
         val failed = state.failedLines + failedLine
-        val allFailed = nextLineIndex(
+        val noOtherLineLeft = nextLineIndex(
             lineCount = state.lines.size,
             current = failedLine,
             failed = failed,
         ) == null
+        // 全部线路失败时不再显示"重试并切换线路"（没有线路可切），
+        // 直接进入明确失败提示，用户不会困在错误页
         return state.copy(
             failedLines = failed,
-            showError = true,
-            allLinesFailed = allFailed,
+            showError = !noOtherLineLeft,
+            allLinesFailed = noOtherLineLeft,
         )
     }
 
@@ -108,8 +109,8 @@ object PlayerLogic {
         if (line.episodeAt(episodeIndex) == null) return state
         return state.copy(
             episodeIndex = episodeIndex,
-            failedLines = state.failedLines,
             showError = false,
+            allLinesFailed = false,
         )
     }
 
@@ -120,7 +121,29 @@ object PlayerLogic {
             lineIndex = lineIndex,
             episodeIndex = episodeIndexIn(line, state.currentEpisode?.name),
             showError = false,
+            allLinesFailed = false,
         )
+    }
+
+    /**
+     * "重试并切换线路"的目标线路选择：从失败线路的下一条开始找未失败的
+     * 线路（循环回绕）；全部线路已失败或线路数非法时返回 null，UI 据此
+     * 显示"全部线路失败"的明确提示。
+     *
+     * @param lineCount 线路总数。
+     * @param current 当前失败线路的下标。
+     * @param failed 已失败的线路下标集合；越界下标被忽略。
+     * @return 下一条应重试的线路下标，或 null（全部失败/无从重试）。
+     */
+    fun nextLineIndex(lineCount: Int, current: Int, failed: Set<Int>): Int? {
+        if (lineCount <= 0) return null
+        val valid = failed.filter { it in 0 until lineCount }.toSet()
+        if (valid.size >= lineCount) return null
+        for (offset in 1 until lineCount) {
+            val candidate = (current + offset).mod(lineCount)
+            if (candidate !in valid) return candidate
+        }
+        return null
     }
 
     /** 同名集优先；找不到时退回第 0 集；线路无集时 null。 */

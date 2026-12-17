@@ -23,16 +23,17 @@ enum class TopLevelDestination(
     Config("config", R.string.nav_config, Icons.Filled.Settings),
     ;
 
-    /** 底部导航跳转用的稳定路由（详情页需携带参数，不能直接点击进入）。 */
+    /**
+     * 底部导航跳转用的稳定路由。详情页必须携带"播放源 + vod_id"参数才能
+     * 有意义地渲染，直接点击进入只会显示空态或上一部影片，因此底栏点击
+     * 详情时回到搜索页，由用户在结果中选片。
+     */
     val topLevelRoute: String
-        get() = if (this == Detail) DETAIL_LIST_ROUTE else route
+        get() = if (this == Detail) Search.route else route
 
     companion object {
         const val ARG_SOURCE_API = "sourceApi"
         const val ARG_VOD_ID = "vodId"
-
-        /** 详情页无参数路由：底部导航的"详情"标签指向它（显示"尚未打开影片"）。 */
-        const val DETAIL_LIST_ROUTE = "detail"
 
         /** 构造详情页带参路由。 */
         fun detailRoute(sourceApi: String, vodId: String): String =

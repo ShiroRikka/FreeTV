@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.net.URLEncoder
 
 /**
  * 影片详情（见 GLOSSARY.md「影片」「线路」「集」）：封面、简介与全部播放线路。
@@ -64,6 +65,8 @@ class DetailRepository(
         }
         return try {
             parseDetail(raw)
+        } catch (cause: DetailFetchException) {
+            throw cause // 字段级失败原因原样保留
         } catch (cause: Exception) {
             throw DetailFetchException("详情响应无法解析", cause)
         }
@@ -75,7 +78,8 @@ class DetailRepository(
      */
     private fun detailUrl(api: String, movieId: String): String {
         val separator = if (api.contains('?')) '&' else '?'
-        return "$api${separator}ac=detail&ids=$movieId"
+        val encoded = URLEncoder.encode(movieId, "UTF-8")
+        return "$api${separator}ac=detail&ids=$encoded"
     }
 
     /**
@@ -85,7 +89,9 @@ class DetailRepository(
      * - 根节点/`list`/首条目不是对象 → [DetailFetchException]（无可展示内容）；
      * - 缺 `vod_name` 或全空白 → [DetailFetchException]（无法确认点开的影片）；
      * - 缺 `vod_pic`/`vod_content` → null，不算失败；
-     * - `vod_play_url` 缺失/非字符串 → 无线路，详情仍可展示但不可播。
+     * - `vod_play_url` 缺失/非字符串 → 无线路，详情仍可展示但不可播；
+ * - `vod_play_from` 提供线路名（真实 CMS 的形状），缺失时回退到票面示例
+ *   的"线路名内嵌在地址串"形状（见 [parsePlayLines]）。
      */
     private fun parseDetail(raw: String): MovieDetail {
         val root = Json.parseToJsonElement(raw) as? JsonObject
@@ -106,7 +112,10 @@ class DetailRepository(
                 ?.let(::stripHtml)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() },
-            lines = item["vod_play_url"]?.stringOrNull()?.let(::parsePlayLines).orEmpty(),
+            lines = parsePlayLines(
+                playFrom = item["vod_play_from"]?.stringOrNull().orEmpty(),
+                playUrl = item["vod_play_url"]?.stringOrNull().orEmpty(),
+            ),
         )
     }
 

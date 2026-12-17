@@ -123,10 +123,30 @@ class PlayerLogicTest {
         val onLine2 = PlayerLogic.retryAndSwitchLine(afterFirst)
         val afterSecond = PlayerLogic.markCurrentLineFailed(onLine2)
 
+        // 没有其他线路可切 → 进入明确失败终态，用户不会困在错误页
         assertTrue(afterSecond.allLinesFailed)
+        assertFalse(afterSecond.showError)
         assertEquals(setOf(0, 1), afterSecond.failedLines)
-        // 全部失败后仍停留在最后一条线路，UI 显示明确失败提示而非错误页
+        // 全部失败后仍停留在最后一条线路，UI 显示明确失败提示
         assertEquals(1, afterSecond.lineIndex)
+    }
+
+    @Test
+    fun manualLineSwitchClearsTheAllFailedTerminalState() {
+        // 用户在终态下仍可换线（UI 提供返回/换线入口），换线后重新获得控制权
+        val terminal = PlayerLogic.retryAndSwitchLine(
+            PlayerLogic.markCurrentLineFailed(
+                PlayerLogic.retryAndSwitchLine(
+                    PlayerLogic.markCurrentLineFailed(PlayerUiState.from(listOf(line1, line2))),
+                ),
+            ),
+        )
+        assertTrue(terminal.allLinesFailed)
+
+        val recovered = PlayerLogic.selectLine(terminal, 0)
+
+        assertFalse(recovered.allLinesFailed)
+        assertEquals(0, recovered.lineIndex)
     }
 
     @Test

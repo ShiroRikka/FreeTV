@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,21 +73,32 @@ fun PlayerScreen(
     var volume by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(volume) { player.volume = volume }
 
-    var brightness by remember {
-        mutableFloatStateOf(activity?.window?.attributes?.screenBrightness ?: MIN_BRIGHTNESS)
+    // 进入时记住原有亮度覆盖值。BRIGHTNESS_OVERRIDE_NONE (-1f) 表示"跟随系统"，
+    // 此时滑杆从系统默认值起算，不能把它当作亮度 0 写回窗口（否则一进播放页就黑屏）。
+    val originalBrightness = remember(activity) {
+        activity?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     }
-    LaunchedEffect(brightness) {
+    var brightness by remember(activity) {
+        mutableFloatStateOf(
+            if (originalBrightness < 0f) DEFAULT_BRIGHTNESS else originalBrightness,
+        )
+    }
+    // 只在用户真正拖动过滑杆后才写窗口，避免进入页面就改动屏幕亮度
+    var brightnessTouched by remember(activity) { mutableStateOf(false) }
+    LaunchedEffect(brightness, brightnessTouched) {
+        if (!brightnessTouched) return@LaunchedEffect
         val window = activity?.window ?: return@LaunchedEffect
         val attributes = window.attributes
         attributes.screenBrightness = brightness.coerceIn(MIN_BRIGHTNESS, 1f)
         window.attributes = attributes
     }
-    // 离开播放页恢复系统亮度
+    // 离开播放页恢复进入前的亮度设置（可能是"跟随系统"）
     DisposableEffect(activity) {
         onDispose {
             activity?.window?.let { window ->
                 val attributes = window.attributes
-                attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                attributes.screenBrightness = originalBrightness
                 window.attributes = attributes
             }
         }
@@ -131,7 +143,10 @@ fun PlayerScreen(
                 volume = volume,
                 onVolumeChange = { volume = it },
                 brightness = brightness,
-                onBrightnessChange = { brightness = it },
+                onBrightnessChange = {
+                    brightnessTouched = true
+                    brightness = it
+                },
             )
         }
     }
@@ -270,6 +285,9 @@ private fun AdjusterPanel(
 
 /** 屏幕亮度最低不透全黑，保留可见性。 */
 private const val MIN_BRIGHTNESS = 0.05f
+
+/** 系统未设置亮度覆盖时的滑杆初始值。 */
+private const val DEFAULT_BRIGHTNESS = 1f
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

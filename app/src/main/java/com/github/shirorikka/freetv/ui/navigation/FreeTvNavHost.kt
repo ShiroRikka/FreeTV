@@ -123,7 +123,8 @@ fun FreeTvNavHost(
                     val vodId = TopLevelDestination.decode(
                         entry.arguments?.getString(TopLevelDestination.ARG_VOD_ID).orEmpty(),
                     )
-                    val source = configController.state.value.config?.sources
+                    val sourceConfig by configController.state.collectAsState()
+                    val source = sourceConfig.config?.sources
                         ?.firstOrNull { it.api == sourceApi }
                     DetailScreen(
                         controller = detailController,
@@ -135,15 +136,12 @@ fun FreeTvNavHost(
                         onRetry = { source?.let { detailController.open(it, vodId) } },
                     )
                     LaunchedEffect(sourceApi, vodId, source) {
-                        if (source != null) detailController.open(source, vodId)
+                        if (source != null) {
+                            detailController.open(source, vodId)
+                        } else {
+                            detailController.failOpen()
+                        }
                     }
-                }
-                composable(TopLevelDestination.DETAIL_LIST_ROUTE) {
-                    DetailScreen(
-                        controller = detailController,
-                        onPlayEpisode = { _, _, _ -> },
-                        onRetry = {},
-                    )
                 }
                 composable(TopLevelDestination.Player.route) {
                     PlayerScreen(

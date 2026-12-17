@@ -29,12 +29,11 @@
     <string name="search_group_failed">该源查询失败</string>
     <string name="search_no_sources">没有可用播放源，请先在配置页加载播放源配置</string>
     <string name="search_all_failed">全部播放源查询失败，请稍后重试或检查网络</string>
-    <string name="search_movie_no_detail">该条目缺少详情 ID，无法打开</string>
+    <string name="search_movie_no_detail">该条目缺少影片 ID，无法打开</string>
 
     <string name="detail_loading">正在加载影片详情…</string>
     <string name="detail_error_title">影片详情加载失败</string>
     <string name="detail_error_hint">播放源可能暂时不可用，请检查网络后重试。</string>
-    <string name="detail_retry">重试</string>
     <string name="detail_empty">尚未打开任何影片，请先从搜索结果中选择</string>
     <string name="detail_no_playable_lines">该影片没有可播放线路</string>
 

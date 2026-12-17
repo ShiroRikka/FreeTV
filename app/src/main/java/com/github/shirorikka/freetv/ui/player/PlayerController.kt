@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.player
 
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import com.github.shirorikka.freetv.data.detail.PlayLine
@@ -52,10 +53,15 @@ class PlayerController {
         loadCurrent()
     }
 
-    /** 解绑并释放播放器。 */
+    /**
+     * 解绑播放器。同时清掉 [lastMediaUrl]：UI 层每次进入播放页都会新建一个
+     * ExoPlayer，若保留上次的地址，[loadCurrent] 会误判"地址未变"而跳过
+     * setMediaItem，导致新播放器没有媒体源（黑屏且不报错）。
+     */
     fun release() {
         player?.removeListener(errorListener)
         player = null
+        lastMediaUrl = null
     }
 
     /**
@@ -80,26 +86,6 @@ class PlayerController {
         loadCurrent(reload = true)
     }
 
-    /** 用户在集数网格中点选某集。 */
-    fun selectEpisode(episodeIndex: Int) {
-        _state.value = PlayerLogic.selectEpisode(_state.value, episodeIndex)
-        loadCurrent()
-    }
-
-    /** 用户在线路 Tab 中点选某条线路。 */
-    fun selectLine(lineIndex: Int) {
-        _state.value = PlayerLogic.selectLine(_state.value, lineIndex)
-        loadCurrent()
-    }
-
-    /** 停止并清空状态（离开播放页时调用）。 */
-    fun stop() {
-        player?.stop()
-        release()
-        _state.value = PlayerUiState()
-        lastMediaUrl = null
-    }
-
     /**
      * 把当前集的地址交给播放器。
      *
@@ -119,7 +105,7 @@ class PlayerController {
             return
         }
         lastMediaUrl = url
-        target.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+        target.setMediaItem(MediaItem.fromUri(url))
         target.prepare()
         target.playWhenReady = true
     }
