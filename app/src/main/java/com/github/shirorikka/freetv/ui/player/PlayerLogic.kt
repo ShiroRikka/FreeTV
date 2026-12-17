@@ -21,6 +21,7 @@ import com.github.shirorikka.freetv.data.user.UserData
  * @param speed 当前播放倍速，只会是 [UserData.PLAYER_SPEED_OPTIONS] 中的值。
  * @param locked 控制层是否锁定：锁定时只保留解锁与必要返回。
  * @param controlsVisible 自定义控制层当前是否可见；锁定时固定为 true 以保证解锁入口可见。
+ * @param panelVisible 选集/换源底部面板是否展开；展开时控制层保持可见、自动隐藏计时暂停。
  */
 data class PlayerUiState(
     val lines: List<PlayLine> = emptyList(),
@@ -37,6 +38,7 @@ data class PlayerUiState(
     val speed: Float = UserData.DEFAULT_PLAYER_SPEED,
     val locked: Boolean = false,
     val controlsVisible: Boolean = true,
+    val panelVisible: Boolean = false,
 ) {
     val currentLine: PlayLine? get() = lineIndex?.let { lines.getOrNull(it) }
 
@@ -84,6 +86,7 @@ object PlayerLogic {
                 allLinesFailed = true,
                 isPlaying = false,
                 buffering = false,
+                panelVisible = false,
             )
         val failed = state.failedLines + failedLine
         val noOtherLineLeft = nextLineIndex(
@@ -99,6 +102,7 @@ object PlayerLogic {
             allLinesFailed = noOtherLineLeft,
             isPlaying = false,
             buffering = false,
+            panelVisible = false,
         )
     }
 
@@ -120,6 +124,7 @@ object PlayerLogic {
             allLinesFailed = true,
             isPlaying = false,
             buffering = false,
+            panelVisible = false,
         )
         return state.copy(
             lineIndex = next,
@@ -132,6 +137,7 @@ object PlayerLogic {
             playbackEnded = false,
             durationMs = 0L,
             positionMs = 0L,
+            panelVisible = false,
         )
     }
 
@@ -226,21 +232,39 @@ object PlayerLogic {
     fun setSpeed(state: PlayerUiState, speed: Float): PlayerUiState =
         state.copy(speed = normalizeSpeed(speed))
 
-    /** 锁定/解锁控制层；切换后始终显示控制层，保证解锁入口可见。 */
+    /** 锁定/解锁控制层；锁定时收起选集面板并始终显示控制层，保证解锁入口可见。 */
     fun toggleLocked(state: PlayerUiState): PlayerUiState =
-        state.copy(locked = !state.locked, controlsVisible = true)
+        if (state.locked) {
+            state.copy(locked = false, controlsVisible = true)
+        } else {
+            state.copy(locked = true, controlsVisible = true, panelVisible = false)
+        }
 
-    /** 单击画面切换控制层显隐；锁定状态下不隐藏解锁入口。 */
+    /** 单击画面切换控制层显隐；锁定或选集面板展开时不隐藏。 */
     fun toggleControls(state: PlayerUiState): PlayerUiState =
-        if (state.locked) state else state.copy(controlsVisible = !state.controlsVisible)
+        if (state.locked || state.panelVisible) state else state.copy(controlsVisible = !state.controlsVisible)
 
     /** 显示控制层。 */
     fun showControls(state: PlayerUiState): PlayerUiState =
         if (state.controlsVisible) state else state.copy(controlsVisible = true)
 
-    /** 自动隐藏控制层；锁定时保持解锁入口可见。 */
+    /** 自动隐藏控制层；锁定或选集面板展开时保持可见（自动隐藏计时暂停）。 */
     fun hideControls(state: PlayerUiState): PlayerUiState =
-        if (state.locked) state else state.copy(controlsVisible = false)
+        if (state.locked || state.panelVisible) state else state.copy(controlsVisible = false)
+
+    // ---- 选集/换源底部面板 ----
+
+    /** 打开选集/换源面板：控制层保持可见，自动隐藏计时暂停；锁定状态不可打开。 */
+    fun openPanel(state: PlayerUiState): PlayerUiState =
+        if (state.locked || state.panelVisible) state else state.copy(panelVisible = true, controlsVisible = true)
+
+    /** 关闭选集/换源面板；控制层保持关闭前的可见状态，自动隐藏计时重新开始。 */
+    fun closePanel(state: PlayerUiState): PlayerUiState =
+        if (!state.panelVisible) state else state.copy(panelVisible = false)
+
+    /** 切换选集/换源面板显隐；锁定时保持关闭。 */
+    fun togglePanel(state: PlayerUiState): PlayerUiState =
+        if (state.panelVisible) closePanel(state) else openPanel(state)
 
     /** 同步播放/暂停状态。 */
     fun setPlaying(state: PlayerUiState, playing: Boolean): PlayerUiState =

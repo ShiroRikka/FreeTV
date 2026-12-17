@@ -91,6 +91,10 @@
     <string name="player_gesture_seek">%1$s / %2$s</string>
     <string name="player_gesture_brightness">亮度 %1$d%%</string>
     <string name="player_gesture_volume">音量 %1$d%%</string>
+    <string name="player_episode_panel">选集/换源</string>
+    <string name="player_panel_title">线路与选集</string>
+    <string name="player_panel_close">关闭</string>
+    <string name="player_panel_no_episodes">该线路暂无可播放的集</string>
 
     <string name="cast_title">投屏</string>
     <string name="cast_sheet_title">选择投屏设备</string>

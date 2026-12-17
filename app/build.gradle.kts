@@ -35,6 +35,11 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        // JVM 单测里 media3 的 MediaItem.fromUri 会调 android.net.Uri.parse；
+        // 返回默认值使其可在纯 JVM 上构造媒体项，便于验证下发给播放器的地址。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

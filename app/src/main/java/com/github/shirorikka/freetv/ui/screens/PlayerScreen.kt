@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -15,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +25,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +68,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,6 +111,8 @@ import kotlinx.coroutines.launch
  * - 播放失败（403/超时/解码错误）时显示错误 + 一键"重试并切换线路"，
  *   全部线路失败时显示明确失败提示并提供返回按钮，行为与既有逻辑一致；
  * - 顶栏"投屏"打开投屏面板（[CastPanel] / [CastStatusBar]），流程与既有投屏一致；
+ * - 底栏"选集/换源"打开底部面板（[EpisodeLinePanel]）：横向线路列表 + 当前线路
+ *   的分集网格；面板展开时控制层保持可见、自动隐藏计时暂停，系统返回键先收起面板；
  * - 锁定状态只保留解锁与必要返回，系统返回键仍可离开播放页。
  */
 @OptIn(UnstableApi::class)
@@ -233,20 +244,27 @@ fun PlayerScreen(
         interactionTick++
         controller.onUserInteraction()
     }
-    // 手势层仅在允许手势且无面板遮挡时挂载；锁定/出错/全部线路失败时整层移除，
-    // 保证仅解锁按钮、返回与覆盖层按钮可点。
+    // 面板展开时系统返回键先收起面板，避免直接退出播放页
+    BackHandler(enabled = state.panelVisible) {
+        controller.closePanel()
+    }
+
+    // 手势层仅在允许手势且无面板遮挡时挂载；锁定/出错/全部线路失败/选集面板
+    // 展开时整层移除，保证仅解锁按钮、返回与覆盖层/面板按钮可点。
     val gesturesEnabled = PlayerGestureLogic.gesturesAllowed(state) &&
         !settingsVisible &&
         !speedMenuOpen &&
         !(cast.visible && cast.sheetVisible)
 
-    // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、菜单未展开时）
+    // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、选集面板未展开、
+    // 菜单未展开时）；面板展开期间计时暂停，面板收起后重新计时
     LaunchedEffect(
         state.controlsVisible,
         state.isPlaying,
         state.locked,
         state.showError,
         state.allLinesFailed,
+        state.panelVisible,
         cast.sheetVisible,
         speedMenuOpen,
         settingsVisible,
@@ -258,6 +276,7 @@ fun PlayerScreen(
             !state.locked &&
             !state.showError &&
             !state.allLinesFailed &&
+            !state.panelVisible &&
             !cast.sheetVisible &&
             !speedMenuOpen &&
             !settingsVisible &&
@@ -456,10 +475,12 @@ fun PlayerScreen(
                 },
                 onCast = {
                     touch()
+                    controller.closePanel()
                     castController.open()
                 },
                 onSettings = {
                     touch()
+                    controller.closePanel()
                     settingsVisible = !settingsVisible
                 },
                 modifier = Modifier
@@ -500,6 +521,13 @@ fun PlayerScreen(
                     controller.setSpeed(speed)
                     speedMenuOpen = false
                     interactionTick++
+                },
+                onOpenPanel = {
+                    touch()
+                    speedMenuOpen = false
+                    settingsVisible = false
+                    if (cast.sheetVisible) castController.close()
+                    controller.togglePanel()
                 },
                 onToggleOrientation = {
                     touch()
@@ -592,6 +620,23 @@ fun PlayerScreen(
             )
         }
 
+        // 选集/换源底部面板：覆盖在控制层之上（自身带全屏遮罩拦截手势与点击），
+        // 面板展开时控制层保持可见、自动隐藏计时暂停；锁定/失败态不展示
+        if (state.panelVisible && !state.locked && !state.showError && !state.allLinesFailed) {
+            EpisodeLinePanel(
+                state = state,
+                onSelectLine = { index -> controller.selectLine(index) },
+                onSelectEpisode = { index ->
+                    controller.selectEpisode(index)
+                    interactionTick++
+                },
+                onClose = {
+                    interactionTick++
+                    controller.closePanel()
+                },
+            )
+        }
+
         // 手势提示：画面中央胶囊，拖动时实时更新，松手后短暂保留再消失
         gestureHud?.let { hud ->
             PlayerGestureHudPill(
@@ -672,6 +717,7 @@ private fun PlayerBottomBar(
     onSpeedMenuOpen: () -> Unit,
     onSpeedMenuDismiss: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
+    onOpenPanel: () -> Unit,
     onToggleOrientation: () -> Unit,
     onLock: () -> Unit,
     modifier: Modifier = Modifier,
@@ -747,6 +793,9 @@ private fun PlayerBottomBar(
                         )
                     }
                 }
+            }
+            TextButton(onClick = onOpenPanel) {
+                Text(text = stringResource(R.string.player_episode_panel), color = Color.White)
             }
             Spacer(modifier = Modifier.weight(1f))
             TextButton(onClick = onToggleOrientation) {
@@ -849,6 +898,182 @@ private fun SettingsPanel(
             onVolumeChange = onVolumeChange,
             brightness = brightness,
             onBrightnessChange = onBrightnessChange,
+        )
+    }
+}
+
+/**
+ * 选集/换源底部面板：全屏点击遮罩（点外部或系统返回收起）+ 底部圆角面板。
+ *
+ * - 线路区：横向滚动的线路胶囊，当前线路主色高亮；空线路不可点；
+ * - 选集区：当前线路的分集网格（集名 + 选中态高亮），集过多时网格内部滚动；
+ * - 点击线路换线（同名集保持选中，缺失时退回第 0 集，面板保持展开便于继续选集）；
+ * - 点击集切换并自动收起面板。
+ *
+ * 面板本身吞掉点击（背景不穿透到遮罩）；展开期间手势层不挂载、自动隐藏计时暂停。
+ */
+@Composable
+private fun EpisodeLinePanel(
+    state: PlayerUiState,
+    onSelectLine: (Int) -> Unit,
+    onSelectEpisode: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val lines = state.lines
+    val episodes = state.currentLine?.episodes.orEmpty()
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 遮罩：拦截下层控制层/画面的触摸，点击面板外部收起
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClose,
+                ),
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .background(OVERLAY_PANEL_COLOR)
+                // 消费面板空白处的点击，避免穿透到遮罩误关闭
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.player_panel_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClose) {
+                    Text(text = stringResource(R.string.player_panel_close), color = Color.White)
+                }
+            }
+
+            if (lines.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    lines.forEachIndexed { index, line ->
+                        PanelLineChip(
+                            name = line.name,
+                            selected = index == state.lineIndex,
+                            enabled = line.episodes.isNotEmpty(),
+                            onClick = { onSelectLine(index) },
+                        )
+                    }
+                }
+            }
+
+            if (episodes.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.player_panel_no_episodes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.LightGray,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 264.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(episodes) { index, episode ->
+                        PanelEpisodeCell(
+                            name = episode.name,
+                            selected = index == state.episodeIndex,
+                            onClick = { onSelectEpisode(index) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 面板里的线路胶囊：选中主色高亮；空线路置灰不可点。 */
+@Composable
+private fun PanelLineChip(
+    name: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val background = when {
+        selected -> MaterialTheme.colorScheme.primary
+        enabled -> Color.White.copy(alpha = 0.14f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
+    val contentColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        enabled -> Color.White
+        else -> Color.White.copy(alpha = 0.38f)
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = background,
+        contentColor = contentColor,
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** 面板里的分集格：展示集名，当前集主色高亮。 */
+@Composable
+private fun PanelEpisodeCell(
+    name: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(MaterialTheme.shapes.small)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary
+                else Color.White.copy(alpha = 0.12f),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else Color.White,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
     }
 }
