@@ -1,7 +1,9 @@
 package com.github.shirorikka.freetv.ui.search
 
 import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.search.AggregatedMovie
 import com.github.shirorikka.freetv.data.search.SearchAggregate
+import com.github.shirorikka.freetv.data.search.SearchAggregation
 import com.github.shirorikka.freetv.data.search.SearchRepository
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import kotlinx.coroutines.CoroutineScope
@@ -25,10 +27,23 @@ data class SearchUiState(
     val sourceFilter: PlaySource? = null,
     /** 正在单源重试中的失败源（不影响其他源结果与进度）。 */
     val retryingSources: Set<PlaySource> = emptySet(),
+    /** 本次搜索的播放源配置顺序（决定聚合卡片字段合并优先级与默认源并列取舍）。 */
+    val sources: List<PlaySource> = emptyList(),
 ) {
     /** 当前失败源（"失败 N"汇总与展开面板的数据源）。 */
     val failedSources: List<SourceSearchResult>
         get() = aggregate?.failedGroups.orEmpty()
+
+    /**
+     * 跨源聚合后的海报卡片网格数据（issue #22）：同片多源合并为一张；
+     * 选中 [sourceFilter] 时只保留含该源结果的卡片（卡片内容仍为完整合并结果）。
+     */
+    val aggregatedMovies: List<AggregatedMovie>
+        get() = SearchAggregation.aggregate(
+            groups = aggregate?.groups.orEmpty(),
+            sourceOrder = sources,
+            sourceFilter = sourceFilter,
+        )
 }
 
 /**
@@ -76,6 +91,7 @@ class SearchController(
             ),
             sourceFilter = null,
             retryingSources = emptySet(),
+            sources = sources,
         )
         searchJob = scope.launch {
             val aggregate = repository.search(sources, trimmed)

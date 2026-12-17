@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -23,8 +24,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.github.shirorikka.freetv.data.config.PlaySource
-import com.github.shirorikka.freetv.data.search.SearchMovie
+import com.github.shirorikka.freetv.data.search.MovieSourceCandidate
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.detail.DetailController
@@ -61,6 +61,11 @@ fun FreeTvNavHost(
         TopLevelDestination.entries.any { it.route == destination.route }
     } == true
     val configState by configController.state.collectAsState()
+    // 聚合搜索卡片 → 详情的同片其他源候选交接（issue #22，#26 据此提供详情内切换源）：
+    // 键为（播放源 api, vodId），仅内存保存；进程重建或从收藏等入口进入时无候选，仅主源可用。
+    val candidatesByTarget = remember {
+        mutableMapOf<Pair<String, String>, List<MovieSourceCandidate>>()
+    }
 
     LaunchedEffect(configController) {
         configController.start()
@@ -113,9 +118,12 @@ fun FreeTvNavHost(
                 composable(TopLevelDestination.Search.route) {
                     SearchScreen(
                         controller = searchController,
-                        onOpenMovie = { source: PlaySource, movie: SearchMovie ->
+                        onOpenMovie = { target ->
+                            val entry = target.entry
+                            candidatesByTarget[entry.source.api to entry.movie.vodId] =
+                                target.candidates
                             navController.navigate(
-                                SecondaryDestination.detailRoute(source.api, movie.vodId),
+                                SecondaryDestination.detailRoute(entry.source.api, entry.movie.vodId),
                             )
                         },
                     )
@@ -150,6 +158,7 @@ fun FreeTvNavHost(
                     val sourceConfig by configController.state.collectAsState()
                     val source = sourceConfig.config?.sources
                         ?.firstOrNull { it.api == sourceApi }
+                    val candidates = candidatesByTarget[sourceApi to vodId].orEmpty()
                     DetailScreen(
                         controller = detailController,
                         onPlayEpisode = { lines, lineIndex, episodeIndex ->
@@ -157,12 +166,12 @@ fun FreeTvNavHost(
                             playerController.start(lines, lineIndex, episodeIndex)
                             navController.navigate(SecondaryDestination.Player)
                         },
-                        onRetry = { source?.let { detailController.open(it, vodId) } },
+                        onRetry = { source?.let { detailController.open(it, vodId, candidates) } },
                         onBack = { navController.popBackStack() },
                     )
                     LaunchedEffect(sourceApi, vodId, source) {
                         if (source != null) {
-                            detailController.open(source, vodId)
+                            detailController.open(source, vodId, candidates)
                         } else {
                             detailController.failOpen()
                         }

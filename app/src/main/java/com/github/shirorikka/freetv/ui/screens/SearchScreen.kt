@@ -15,9 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,24 +50,27 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.config.PlaySource
-import com.github.shirorikka.freetv.data.search.SearchMovie
+import com.github.shirorikka.freetv.data.search.AggregatedMovie
+import com.github.shirorikka.freetv.data.search.MovieOpenTarget
 import com.github.shirorikka.freetv.data.search.SourceFailureReason
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
 
 /**
- * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按源分组展示，
- * 可按源过滤；搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源，
+ * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按「规整片名 + 年份」
+ * 跨源聚合为海报卡片网格（同片多源合并为一张卡片，展示封面、“N 个源”角标、
+ * 片名、年份/备注与最大集数）；可按播放源过滤，过滤到某源时只展示包含该源
+ * 结果的卡片并按该源条目进入详情；未过滤时默认用集数最多的源（并列取配置
+ * 顺序靠前者）。搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源，
  * 在状态区汇总为“失败 N”，展开后列出失败源名称、原因类别与单源重试入口；
- * 全部源无结果/全部源失败/部分源失败时均有明确提示。每条结果为带封面、片名、
- * 年份/备注与集数的海报卡片，封面缺失或加载失败显示占位图；点击影片即回调
- * [onOpenMovie] 进入详情页。
+ * 全部源无结果/全部源失败/部分源失败时均有明确提示。封面缺失或加载失败
+ * 显示占位图；点击卡片回调 [onOpenMovie] 进入详情页（附带同片其他源候选）。
  */
 @Composable
 fun SearchScreen(
     controller: SearchController,
-    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
+    onOpenMovie: (MovieOpenTarget) -> Unit,
 ) {
     val state by controller.state.collectAsState()
     var keywordText by rememberSaveable { mutableStateOf("") }
@@ -127,7 +131,7 @@ private fun ColumnScope.SearchBody(
     onToggleFailures: () -> Unit,
     onRetrySource: (PlaySource) -> Unit,
     onSelectSource: (PlaySource?) -> Unit,
-    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
+    onOpenMovie: (MovieOpenTarget) -> Unit,
 ) {
     val aggregate = state.aggregate
     when {
@@ -149,7 +153,11 @@ private fun ColumnScope.SearchBody(
 
         else -> {
             val failed = state.failedSources
-            val succeededWithMovies = aggregate.groups.filter { !it.failed && it.movies.isNotEmpty() }
+            // 源过滤条只为有结果的源提供入口，按播放源配置顺序排列（失败源在失败面板中展示）
+            val sourceOrder = state.sources.withIndex().associate { (index, source) -> source to index }
+            val succeededWithMovies = aggregate.groups
+                .filter { !it.failed && it.movies.isNotEmpty() }
+                .sortedBy { group -> sourceOrder[group.source] ?: Int.MAX_VALUE }
             when {
                 // 全部源失败：明确提示 + 失败列表（含原因与单源重试）
                 aggregate.groups.all { it.failed } -> {
@@ -177,35 +185,49 @@ private fun ColumnScope.SearchBody(
                     EmptySearchHint(R.string.search_no_results)
                 }
 
-                // 部分源失败：失败汇总仍显示在状态区，成功源结果照常展示
+                // 部分源失败：失败汇总与源过滤条作为网格头部随内容滚动，成功源结果聚合为卡片网格
                 else -> {
-                    if (failed.isNotEmpty()) {
-                        FailedSourcesSection(
-                            failed = failed,
-                            retrying = state.retryingSources,
-                            expanded = failuresExpanded,
-                            onToggle = onToggleFailures,
-                            onRetry = onRetrySource,
-                        )
-                    }
-                    SourceFilterRow(
-                        groups = succeededWithMovies,
-                        selected = state.sourceFilter,
-                        onSelect = onSelectSource,
-                    )
-                    val visible = succeededWithMovies
-                        .filter { state.sourceFilter == null || it.source == state.sourceFilter }
-                    if (visible.isEmpty()) {
-                        // 过滤到了无结果的源：给出明确提示而非空白
-                        EmptySearchHint(R.string.search_no_results)
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            contentPadding = PaddingValues(bottom = 16.dp),
-                        ) {
-                            items(visible) { group ->
-                                SourceResultGroup(group, onOpenMovie)
+                    val cards = state.aggregatedMovies
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 104.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (failed.isNotEmpty()) {
+                            item(key = "failed-sources", span = { GridItemSpan(maxLineSpan) }) {
+                                FailedSourcesSection(
+                                    failed = failed,
+                                    retrying = state.retryingSources,
+                                    expanded = failuresExpanded,
+                                    onToggle = onToggleFailures,
+                                    onRetry = onRetrySource,
+                                )
+                            }
+                        }
+                        item(key = "source-filter", span = { GridItemSpan(maxLineSpan) }) {
+                            SourceFilterRow(
+                                groups = succeededWithMovies,
+                                selected = state.sourceFilter,
+                                onSelect = onSelectSource,
+                            )
+                        }
+                        if (cards.isEmpty()) {
+                            // 过滤到了无结果的源：给出明确提示而非空白
+                            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                                EmptySearchHint(R.string.search_no_results)
+                            }
+                        } else {
+                            items(cards, key = { it.key }) { card ->
+                                val entry = card.openEntry(state.sourceFilter)
+                                AggregatedMovieCard(
+                                    card = card,
+                                    enabled = entry.movie.hasDetail,
+                                    onClick = { onOpenMovie(card.openTarget(state.sourceFilter)) },
+                                )
                             }
                         }
                     }
@@ -347,107 +369,73 @@ private fun SourceFilterRow(
     }
 }
 
+/**
+ * 聚合影片海报卡片：2:3 封面（缺失/加载失败显示占位图）、右上角“N 个源”角标、
+ * 片名、年份/备注（均缺失时隐藏）与最大集数。当前打开条目缺少影片 ID 时禁用点击
+ * 并提示（见 issue #20）。
+ */
 @Composable
-private fun SourceResultGroup(
-    group: SourceSearchResult,
-    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = group.source.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = stringResource(R.string.search_group_count, group.movies.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            group.movies.forEach { movie ->
-                MoviePosterCard(
-                    movie = movie,
-                    onClick = { onOpenMovie(group.source, movie) },
-                )
-            }
-        }
-    }
-}
-
-/** 单部影片的海报卡片：封面（缺失/失败显示占位图）、片名、年份/备注、集数。 */
-@Composable
-private fun MoviePosterCard(
-    movie: SearchMovie,
+private fun AggregatedMovieCard(
+    card: AggregatedMovie,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable(enabled = movie.hasDetail, onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            PosterThumb(movie)
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                PosterImage(posterUrl = card.posterUrl, title = card.title)
+                SourceCountBadge(
+                    count = card.sourceCount,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp),
+                )
+            }
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = movie.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (movie.hasDetail) MaterialTheme.colorScheme.onSurface
+                    text = card.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val meta = listOfNotNull(movie.year, movie.remarks).joinToString(" · ")
+                val meta = listOfNotNull(card.year, card.remarks).joinToString(" · ")
                 if (meta.isNotEmpty()) {
                     Text(
                         text = meta,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = stringResource(R.string.search_episode_count, movie.episodeCount),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                if (!movie.hasDetail) {
+                EpisodeCountBadge(card.episodeCount)
+                if (!enabled) {
                     // 无 vod_id 无法拉详情：明确告知而非静默无响应
                     Text(
                         text = stringResource(R.string.search_movie_no_detail),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -455,25 +443,56 @@ private fun MoviePosterCard(
     }
 }
 
-/** 2:3 封面缩略图；无封面或 Coil 加载失败时显示占位图标而非空白。 */
+/** 2:3 封面；posterUrl 为 null 或 Coil 加载失败时显示占位图标而非空白。 */
 @Composable
-private fun PosterThumb(movie: SearchMovie) {
-    val posterModifier = Modifier
-        .width(64.dp)
-        .aspectRatio(2f / 3f)
-        .clip(MaterialTheme.shapes.small)
-        .background(MaterialTheme.colorScheme.surfaceVariant)
-    if (movie.posterUrl != null) {
+private fun PosterImage(posterUrl: String?, title: String) {
+    if (posterUrl != null) {
         SubcomposeAsyncImage(
-            model = movie.posterUrl,
-            contentDescription = stringResource(R.string.search_poster_desc, movie.title),
+            model = posterUrl,
+            contentDescription = stringResource(R.string.search_poster_desc, title),
             contentScale = ContentScale.Crop,
-            modifier = posterModifier,
+            modifier = Modifier.fillMaxSize(),
             loading = { PosterPlaceholder(Modifier.fillMaxSize()) },
             error = { PosterPlaceholder(Modifier.fillMaxSize()) },
         )
     } else {
-        PosterPlaceholder(posterModifier)
+        PosterPlaceholder(Modifier.fillMaxSize())
+    }
+}
+
+/** 封面右上角“N 个源”角标：参与聚合的播放源数量。 */
+@Composable
+private fun SourceCountBadge(
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.primaryContainer,
+    ) {
+        Text(
+            text = stringResource(R.string.search_source_count, count),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** 卡片底部集数标签：展示各源中的最大可播集数。 */
+@Composable
+private fun EpisodeCountBadge(episodeCount: Int) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Text(
+            text = stringResource(R.string.search_episode_count, episodeCount),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
     }
 }
 
