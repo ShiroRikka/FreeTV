@@ -412,6 +412,43 @@ class DetailControllerTest {
     }
 
     @Test
+    fun switchingLineKeepsHighlightedEpisodeByNameElseFallsBackToFirst() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                videolistUrl(sourceA, "a1") to detailJson(
+                    vodId = "a1",
+                    name = "多线路影片",
+                    lines = listOf("线路A" to 4, "线路B" to 4, "线路C" to 1),
+                ),
+            ),
+        )
+        val controller = DetailController(
+            repository = DetailRepository(api),
+            scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+
+        controller.open(sourceA, "a1")
+        controller.selectLine(1) // 同名集"第01集"保持高亮
+        assertEquals(1, controller.state.value.selectedLineIndex)
+        assertEquals(0, controller.state.value.selectedEpisodeIndex)
+
+        controller.selectEpisode(2) // 高亮"第03集"
+        controller.selectLine(0) // 线路A 有同名"第03集"→保持下标 2
+        assertEquals(0, controller.state.value.selectedLineIndex)
+        assertEquals(2, controller.state.value.selectedEpisodeIndex)
+        assertEquals("第03集", controller.state.value.selectedLine?.episodes?.get(2)?.name)
+
+        controller.selectLine(2) // 线路C 只有"第01集"→退回第 0 集
+        assertEquals(2, controller.state.value.selectedLineIndex)
+        assertEquals(0, controller.state.value.selectedEpisodeIndex)
+
+        // 越界线路下标忽略，高亮保持不变
+        controller.selectLine(9)
+        assertEquals(2, controller.state.value.selectedLineIndex)
+        assertEquals(0, controller.state.value.selectedEpisodeIndex)
+    }
+
+    @Test
     fun openingAnotherMovieResetsSelectionAndCache() = runTest {
         val responses = mutableMapOf(
             videolistUrl(sourceA, "a1") to detailJson(vodId = "a1", name = "源A影片"),

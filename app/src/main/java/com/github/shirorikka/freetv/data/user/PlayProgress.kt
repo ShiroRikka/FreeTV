@@ -130,21 +130,12 @@ object PlayProgress {
         val completed = ended ||
             isCompleted(safePosition, safeDuration) ||
             (safePosition == 0L && sameEpisode && existing?.completed == true)
-        return PlayRecord(
-            sourceApi = position.sourceApi,
-            vodId = position.vodId,
-            title = position.title,
-            posterUrl = position.posterUrl,
-            year = position.year,
-            remarks = position.remarks,
-            lineIndex = position.lineIndex.coerceAtLeast(0),
-            lineName = position.lineName,
-            episodeIndex = position.episodeIndex.coerceAtLeast(0),
-            episodeName = position.episodeName,
+        return buildRecord(
+            position = position,
             positionMs = if (ended && safeDuration > 0L) safeDuration else safePosition,
             durationMs = safeDuration,
             completed = completed,
-            updatedAtMillis = nowMillis.coerceAtLeast(0L),
+            nowMillis = nowMillis,
         )
     }
 
@@ -152,7 +143,22 @@ object PlayProgress {
      * 切换到新的线路/集（或重播）时的新记录：定位到 [position] 指定的线路/集，
      * 位置与时长归零、完成标记清除，等待后续播放进度写入。
      */
-    fun resetRecord(position: PlaybackPosition, nowMillis: Long): PlayRecord = PlayRecord(
+    fun resetRecord(position: PlaybackPosition, nowMillis: Long): PlayRecord = buildRecord(
+        position = position,
+        positionMs = 0L,
+        durationMs = 0L,
+        completed = false,
+        nowMillis = nowMillis,
+    )
+
+    /** 播放记录构造共用实现：字段来自 [position]，数值收敛后写入。 */
+    private fun buildRecord(
+        position: PlaybackPosition,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean,
+        nowMillis: Long,
+    ): PlayRecord = PlayRecord(
         sourceApi = position.sourceApi,
         vodId = position.vodId,
         title = position.title,
@@ -163,9 +169,9 @@ object PlayProgress {
         lineName = position.lineName,
         episodeIndex = position.episodeIndex.coerceAtLeast(0),
         episodeName = position.episodeName,
-        positionMs = 0L,
-        durationMs = 0L,
-        completed = false,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        completed = completed,
         updatedAtMillis = nowMillis.coerceAtLeast(0L),
     )
 

@@ -149,6 +149,20 @@ class PlayerControlLogicTest {
     }
 
     @Test
+    fun fullscreenToggleIsIndependentAndDefaultsOn() {
+        val initial = PlayerUiState()
+        assertTrue(initial.isFullscreen)
+
+        val exited = PlayerLogic.toggleFullscreen(initial)
+        assertFalse(exited.isFullscreen)
+        // 全屏切换不改变方向/锁定/播放等其它状态
+        assertEquals(initial.copy(isFullscreen = false), exited)
+
+        val entered = PlayerLogic.toggleFullscreen(exited)
+        assertTrue(entered.isFullscreen)
+    }
+
+    @Test
     fun panelOpenDisablesPlayerGestures() {
         assertFalse(PlayerGestureLogic.gesturesAllowed(PlayerUiState(panelVisible = true)))
     }

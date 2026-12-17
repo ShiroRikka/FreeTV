@@ -2,7 +2,7 @@ package com.github.shirorikka.freetv.data.detail
 
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.source.CmsUrls
-import com.github.shirorikka.freetv.data.source.PosterUrls
+import com.github.shirorikka.freetv.data.source.CoverUrl
 import com.github.shirorikka.freetv.data.source.SourceApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -18,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * 影片详情（见 GLOSSARY.md「影片」「线路」「集」）：封面、简介与全部播放线路。
  *
  * @param title 片名。
- * @param posterUrl 封面地址（按 [PosterUrls] 规整）；缺失或不可用时为 null。
+ * @param posterUrl 封面地址（按 [CoverUrl] 规整，与搜索共用同一规则）；缺失或不可用时为 null。
  * @param synopsis 简介；缺失或为空串时为 null。
  * @param lines 全部有效播放线路（每条至少一集），按采集站给出的顺序。
  * @param year 上映年份（CMS `vod_year`）；缺失或空白为 null。
@@ -43,8 +43,9 @@ data class MovieDetail(
  *
  * 实测协议（issue #9 第 5 节）：
  * 1. 主请求 `ac=videolist&ids=<vod_id>`（与搜索同参数口径，URL 统一走 [CmsUrls]）；
- * 2. 校验响应：`code == 1`、`list` 非空、首条目 `vod_id == 请求 id`、`vod_name` 非空白；
- *    空结果、校验失败、网络异常或超时都回退一次 `ac=detail&ids=<vod_id>` 并再次校验；
+ * 2. 校验响应：`list` 非空、首条目 `vod_id == 请求 id`、`vod_name` 非空白（不强制要求 `code`，
+ *    部分采集站省略或返回变体 code）；空结果、校验失败、网络异常或超时都回退一次
+ *    `ac=detail&ids=<vod_id>` 并再次校验；
  * 3. 回退仍失败则抛 [DetailFetchException]，由 UI 显示错误与重试入口。
  *
  * `vod_id` 校验不可省略：`ac=detail` 不带/忽略 `ids` 时服务端会返回最新列表，
@@ -102,8 +103,9 @@ class DetailRepository(
      * 宽容解析 CMS 详情响应：
      * `{"code":1,"list":[{"vod_id":…,"vod_name":…,"vod_pic":…,"vod_content":…,"vod_play_url":…}]}`
      *
-     * - 根节点不是对象 / `code != 1` / `list` 缺失为空 / 首条目不是对象 →
-     *   [DetailFetchException]（无可展示内容，调用方回退）；
+     * - 根节点不是对象 / `list` 缺失为空 / 首条目不是对象 →
+     *   [DetailFetchException]（无可展示内容，调用方回退）；`code` 字段缺失或非 1
+     *   不作为失败条件（只按 `list` / `vod_id` / `vod_name` 校验）；
      * - 首条目 `vod_id`（数字或字符串均可）trim 后不等于 [expectedId] →
      *   [DetailFetchException]（响应不是所请求的影片，调用方回退）；
      * - 缺 `vod_name` 或全空白 → [DetailFetchException]（无法确认点开的影片）；
@@ -115,8 +117,6 @@ class DetailRepository(
     private fun parseDetail(raw: String, expectedId: String, api: String): MovieDetail {
         val root = Json.parseToJsonElement(raw) as? JsonObject
             ?: throw DetailFetchException("详情响应根节点不是对象")
-        val code = root["code"]?.stringOrNull()?.trim()
-        if (code != "1") throw DetailFetchException("详情响应 code 非成功")
         val list = root["list"] as? JsonArray
             ?: throw DetailFetchException("详情响应缺少 list")
         val item = list.firstOrNull() as? JsonObject
@@ -131,7 +131,7 @@ class DetailRepository(
 
         return MovieDetail(
             title = title,
-            posterUrl = PosterUrls.normalize(item["vod_pic"]?.stringOrNull(), api),
+            posterUrl = CoverUrl.normalize(item["vod_pic"]?.stringOrNull(), api),
             synopsis = item["vod_content"]?.stringOrNull()
                 ?.let(::stripHtml)
                 ?.trim()

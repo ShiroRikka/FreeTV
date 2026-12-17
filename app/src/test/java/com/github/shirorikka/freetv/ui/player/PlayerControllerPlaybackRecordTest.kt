@@ -819,6 +819,74 @@ class PlayerControllerPlaybackRecordTest {
         assertTrue(fake.seekTargets.isEmpty())
     }
 
+    // ---- 播放器未就绪时不覆盖已有有效记录 ----
+
+    @Test
+    fun releaseOrCastPauseBeforePlayerReadyPreservesExistingResumePosition() = runTest {
+        val clock = FakeClock(30_000L)
+        val existing = record(positionMs = 60_000L, durationMs = 1_000_000L)
+        val store = CountingStore(UserData(playRecords = listOf(existing)))
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+
+        // 进入同集后立即退出（播放器尚未 READY、位置仍为 0）：不得用 0/0 覆盖 60s 记录
+        val first = controller(store, scope, clock)
+        val fake = FakePlayer(durationMs = 1_000_000L)
+        first.start(listOf(line1, line2), 0, 0, movie)
+        first.attach(fake.player)
+        first.release()
+
+        assertEquals(0, store.updates)
+        assertEquals(existing, store.record())
+
+        // 投屏在初始缓冲/未 READY 阶段暂停本地播放：同样保留已有记录
+        val second = controller(store, scope, clock)
+        val fake2 = FakePlayer(durationMs = 1_000_000L)
+        second.start(listOf(line1, line2), 0, 0, movie)
+        second.attach(fake2.player)
+        second.onCastActiveChanged(true)
+
+        assertEquals(0, store.updates)
+        assertEquals(existing, store.record())
+
+        // 未绑定播放器就退出：没有任何可确认进度，也保留已有记录
+        val third = controller(store, scope, clock)
+        third.start(listOf(line1, line2), 0, 0, movie)
+        third.release()
+
+        assertEquals(0, store.updates)
+        assertEquals(existing, store.record())
+    }
+
+    @Test
+    fun readyAndPlayingPlayerSavesRealPositionOnPauseAndRelease() = runTest {
+        val clock = FakeClock(20_000L)
+        val existing = record(positionMs = 60_000L, durationMs = 1_000_000L)
+        val store = CountingStore(UserData(playRecords = listOf(existing)))
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val controller = controller(store, scope, clock)
+        val fake = FakePlayer(durationMs = 1_000_000L)
+
+        controller.start(listOf(line1, line2), 0, 0, movie)
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_READY) // 续播 seek 到 60s
+        fake.emitIsPlaying(true)
+        clock.advance(4_000L)
+        fake.positionMs = 75_000L
+
+        controller.togglePlayPause()
+        assertEquals(75_000L, store.record().positionMs)
+        assertEquals(1_000_000L, store.record().durationMs)
+        assertFalse(store.record().completed)
+
+        // 恢复播放后直接退出：保存最新真实位置
+        fake.emitIsPlaying(true)
+        clock.advance(3_000L)
+        fake.positionMs = 88_000L
+        controller.release()
+        assertEquals(88_000L, store.record().positionMs)
+        assertEquals(1_000_000L, store.record().durationMs)
+    }
+
     // ---- 无有效影片键 ----
 
     @Test

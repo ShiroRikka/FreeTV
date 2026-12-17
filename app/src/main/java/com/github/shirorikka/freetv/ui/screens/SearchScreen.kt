@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -155,6 +156,15 @@ fun SearchScreen(
     val context = LocalContext.current
     val openDetailLabel = stringResource(R.string.continue_watching_open_detail)
     val canSearch = configStatus == SearchConfigStatus.Ready
+    // 返回搜索首页：清空输入与搜索结果（保留搜索历史、精确匹配偏好与播放源列表）
+    val clearToHome: () -> Unit = {
+        keywordText = ""
+        failuresExpanded = false
+        controller.clearSearch()
+    }
+
+    // 展示搜索结果时，系统返回键先回到搜索首页（继续观看 + 最近搜索），不直接退出应用
+    BackHandler(enabled = state.aggregate != null) { clearToHome() }
 
     // 播放器在播放页直接写存储，不经过历史控制器：进入搜索首屏/从播放页或详情返回时刷新
     LaunchedEffect(Unit) { continueWatchingController.refresh() }
@@ -186,6 +196,18 @@ fun SearchScreen(
                 keyboardActions = KeyboardActions(
                     onSearch = { if (canSearch) controller.search(keywordText) },
                 ),
+                trailingIcon = if (keywordText.isNotEmpty() || state.aggregate != null) {
+                    {
+                        IconButton(onClick = clearToHome) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.search_clear_home),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
             )
 

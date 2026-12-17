@@ -10,7 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import com.github.shirorikka.freetv.data.user.ThemeMode
 
-/** 浅色 Material 3 配色：主色固定为 MyTV 品牌绿 #22C55E。 */
+/** 浅色 Material 3 配色：主色固定为 FreeTV 品牌绿 #22C55E。 */
 val FreeTVLightColorScheme = lightColorScheme(
     primary = BrandGreen,
     onPrimary = LightOnPrimary,

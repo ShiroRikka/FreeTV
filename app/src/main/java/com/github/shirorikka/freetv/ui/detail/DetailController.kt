@@ -38,7 +38,7 @@ data class DetailSourceOption(
  * @param error 当前选中源拉取失败；UI 显示错误引导与重试入口，其他已加载源不受影响。
  * @param selectedLineIndex 当前线路 Tab 下标。
  * @param selectedEpisodeIndex 当前线路内高亮的集下标；详情加载/切换源成功后重置为第 0 集，
- *   无可播放线路时为 null。
+ *   切换线路时按同名集保持（找不到同名集退回新线路第 0 集），无可播放线路时为 null。
  * @param candidates 从聚合搜索卡片带入的同片其他源候选（按播放源配置顺序；从收藏/进程重建等
  *   无候选入口打开时为空，仅主源可用）。
  * @param sources 详情页可切换的全部源：主源在首位，其后为去重后的候选（按 `source.api + vodId`）。
@@ -65,7 +65,24 @@ data class DetailUiState(
 
     /** 是否存在可切换的其他源（有候选时为 true；无候选仅主源时为 false）。 */
     val canSwitchSource: Boolean get() = sources.size > 1
+
+    /** 当前状态是否正选中 [source] 上 [vodId] 的影片。 */
+    fun isShowing(source: PlaySource, vodId: String): Boolean =
+        selectedSource?.api == source.api && selectedVodId == vodId
+
+    /**
+     * 当前状态是否对应路由主目标（[sourceApi], [vodId]）：按 [sources] 中的主源判定。
+     * 详情内切到候选源后主源仍在 [sources] 首位，因此返回原路由仍匹配（不重复 open）。
+     */
+    fun matchesRoute(sourceApi: String, vodId: String): Boolean {
+        val primary = sources.firstOrNull { it.isPrimary } ?: return false
+        return primary.source.api == sourceApi && primary.vodId == vodId
+    }
 }
+
+/** 源条目是否匹配给定播放源与影片 id（按 `source.api + vodId` 判定）。 */
+fun DetailSourceOption.matches(source: PlaySource?, vodId: String?): Boolean =
+    source != null && this.source.api == source.api && this.vodId == vodId
 
 /**
  * 详情页状态持有者：把"打开某部影片""切换/重试播放源""切换线路 Tab"翻译成
@@ -150,7 +167,7 @@ class DetailController(
     fun selectSource(source: PlaySource, vodId: String) {
         val current = _state.value
         val option = current.sources.firstOrNull { it.matches(source, vodId) } ?: return
-        if (current.selectedSource?.api == source.api && current.selectedVodId == vodId) return
+        if (current.isShowing(source, vodId)) return
 
         loadJob?.cancel()
         val generation = ++loadGeneration
@@ -201,15 +218,25 @@ class DetailController(
         startLoad(source, vodId, generation)
     }
 
-    /** 切换线路 Tab；下标非法时保持不变。 */
+    /**
+     * 切换线路 Tab；下标非法时保持不变。新线路若有同名集则保持该集高亮，
+     * 找不到同名集时退回新线路第 0 集（线路无集时为 null）。
+     */
     fun selectLine(index: Int) {
         _state.update { state ->
-            val count = state.detail?.lines?.size ?: 0
-            if (index in 0 until count) {
-                state.copy(selectedLineIndex = index, selectedEpisodeIndex = null)
-            } else {
-                state
+            val targetLine = state.detail?.lines?.getOrNull(index) ?: return@update state
+            val previousEpisodeName = state.selectedLine
+                ?.episodes
+                ?.getOrNull(state.selectedEpisodeIndex ?: -1)
+                ?.name
+            val episodeIndex = when {
+                targetLine.episodes.isEmpty() -> null
+                previousEpisodeName == null -> 0
+                else -> targetLine.episodes
+                    .indexOfFirst { it.name == previousEpisodeName }
+                    .takeIf { it >= 0 } ?: 0
             }
+            state.copy(selectedLineIndex = index, selectedEpisodeIndex = episodeIndex)
         }
     }
 
@@ -258,13 +285,6 @@ class DetailController(
     }
 }
 
-/** 当前状态是否正选中 [source] 上 `vodId` 的影片。 */
-private fun DetailUiState.isShowing(source: PlaySource, vodId: String): Boolean =
-    selectedSource?.api == source.api && selectedVodId == vodId
-
-/** 源条目是否匹配给定播放源与影片 id（按 `source.api + vodId` 判定）。 */
-private fun DetailSourceOption.matches(source: PlaySource?, vodId: String?): Boolean =
-    source != null && this.source.api == source.api && this.vodId == vodId
 
 /** 缓存键：播放源 api + 影片 id；用不会出现在 URL/id 中的 NUL 分隔避免拼接歧义。 */
 private fun sourceKey(api: String, vodId: String): String = "$api\u0000$vodId"

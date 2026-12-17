@@ -27,7 +27,8 @@ import kotlinx.coroutines.launch
  * 两个事件翻译成 [PlayerLogic] 的状态变化，并驱动 ExoPlayer 换源。
  *
  * 同时承担自定义控制层的全部动作：播放/暂停、拖动进度、倍速切换（即时生效并
- * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐，
+ * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐、
+ * 全屏切换（[toggleFullscreen]，状态见 [PlayerUiState.isFullscreen]），
  * 以及选集/换源底部面板的显隐与线路/集切换（[selectLine]、[selectEpisode]）。
  *
  * 播放结束（STATE_ENDED）交给 [PlayerLogic.onPlaybackEnded] 状态机：自动下一集
@@ -198,7 +199,8 @@ class PlayerController(
      * ExoPlayer，若保留上次的地址，[loadCurrent] 会误判"地址未变"而跳过
      * setMediaItem，导致新播放器没有媒体源（黑屏且不报错）。
      *
-     * 退出前保存当前播放进度（暂停/退出保存，issue #34）；待应用的续播与
+     * 退出前保存当前播放进度（暂停/退出保存，issue #34；播放器尚未就绪且没有
+     * 可用进度时跳过保存，避免用 0/0 覆盖已有续播位置）；待应用的续播与
      * 查询一并作废。状态（含当前倍速）保留：下次 start() 覆盖线路/集并重新读取
      * 持久化偏好，使同一会话内离开再进入仍保持倍速。
      */
@@ -325,20 +327,12 @@ class PlayerController(
         val target = player ?: return
         if (_state.value.castActive) {
             // 投屏期间本地播放器必须暂停：忽略播放请求，异常在播时补一次暂停
-            if (target.isPlaying) {
-                target.pause()
-                _state.update { PlayerLogic.setPlaying(it, false) }
-                lastPeriodicSaveAtMs = null
-                saveCurrentProgress()
-            }
+            if (target.isPlaying) pauseAndSaveProgress(target)
             return
         }
         _state.update { PlayerLogic.dismissCastStopHint(it) }
         if (target.isPlaying) {
-            target.pause()
-            _state.update { PlayerLogic.setPlaying(it, false) }
-            lastPeriodicSaveAtMs = null
-            saveCurrentProgress()
+            pauseAndSaveProgress(target)
             return
         }
         if (target.playbackState == Player.STATE_ENDED) {
@@ -350,6 +344,14 @@ class PlayerController(
         target.play()
         lastPeriodicSaveAtMs = nowMillis()
         _state.update { PlayerLogic.setPlaying(it, true) }
+    }
+
+    /** 暂停并立即保存当前进度（用户暂停/投屏抢占本地播放时共用）。 */
+    private fun pauseAndSaveProgress(target: Player) {
+        target.pause()
+        _state.update { PlayerLogic.setPlaying(it, false) }
+        lastPeriodicSaveAtMs = null
+        saveCurrentProgress()
     }
 
     /** 拖动进度条到指定毫秒；收敛到 0..当前总时长后交给播放器。用户手动定位后不再应用待续播位置。 */
@@ -428,6 +430,11 @@ class PlayerController(
     /** 单击画面：切换控制层显隐（锁定时无效，保持解锁入口可见）。 */
     fun toggleControls() {
         _state.update { PlayerLogic.toggleControls(it) }
+    }
+
+    /** 切换沉浸式全屏（隐藏/显示系统栏）；与横竖屏方向切换相互独立，由页面观察状态执行。 */
+    fun toggleFullscreen() {
+        _state.update { PlayerLogic.toggleFullscreen(it) }
     }
 
     /** 任意交互：显示控制层（由页面重置自动隐藏计时）。 */
@@ -598,24 +605,37 @@ class PlayerController(
         )
     }
 
-    /** 读取播放器当前进度与时长；结束事件且时长已知时位置取时长。 */
-    private fun capturePlayback(ended: Boolean): Pair<Long, Long> {
+    /**
+     * 读取播放器当前进度与时长；结束事件且时长已知时位置取时长。
+     *
+     * 播放器尚未 READY 且没有任何可确认的进度（位置为 0、未结束）时返回 null：
+     * 此时进度的 0/0 只是"状态未知"，保存会覆盖该集已有的有效续播位置
+     * （例如进入播放页立即退出、投屏在缓冲阶段暂停本地播放）。
+     */
+    private fun capturePlayback(ended: Boolean): Pair<Long, Long>? {
         val state = _state.value
         val target = player
         val rawDuration = target?.duration ?: 0L
         val duration = if (rawDuration > 0L) rawDuration else state.durationMs
         val rawPosition = if (target != null) target.currentPosition else state.positionMs
         val position = rawPosition.coerceAtLeast(0L)
+        val endedLike = ended || state.playbackEnded
+        val hasUsableProgress = endedLike ||
+            target?.playbackState == Player.STATE_READY ||
+            position > 0L ||
+            state.positionMs > 0L
+        if (!hasUsableProgress) return null
         return if (ended && duration > 0L) duration to duration else position to duration
     }
 
     /**
      * 保存当前播放进度：按当前线路/集/位置构造记录，完成标记由 [PlayProgress.progressRecord]
      * 按阈值或 `ended` 判定；同一部影片只保留最新记录，其他影片记录保留。
+     * 播放器尚未就绪且没有可用进度时跳过保存，保留已有记录（见 [capturePlayback]）。
      */
     private fun saveCurrentProgress(ended: Boolean = false) {
         val position = currentPlaybackPosition() ?: return
-        val (positionMs, durationMs) = capturePlayback(ended)
+        val (positionMs, durationMs) = capturePlayback(ended) ?: return
         persistRecord(position, positionMs, durationMs, ended = ended, reset = false)
     }
 
@@ -640,28 +660,27 @@ class PlayerController(
     ) {
         val now = nowMillis()
         val previous = lastPersistedRecord
-        val optimistic = if (reset) {
+        fun recordFor(existing: PlayRecord?): PlayRecord = if (reset) {
             PlayProgress.resetRecord(position, now)
         } else {
-            PlayProgress.progressRecord(previous, position, positionMs, durationMs, ended, now)
+            PlayProgress.progressRecord(
+                existing = existing,
+                position = position,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                ended = ended,
+                nowMillis = now,
+            )
         }
+        val optimistic = recordFor(previous)
         if (previous != null && optimistic.sameContentAs(previous)) return
         lastPersistedRecord = optimistic
         scope.launch {
             try {
                 val updated = userDataStore.update { data ->
-                    val record = if (reset) {
-                        PlayProgress.resetRecord(position, now)
-                    } else {
-                        PlayProgress.progressRecord(
-                            existing = PlayProgress.findRecord(data.playRecords, position.sourceApi, position.vodId),
-                            position = position,
-                            positionMs = positionMs,
-                            durationMs = durationMs,
-                            ended = ended,
-                            nowMillis = now,
-                        )
-                    }
+                    val record = recordFor(
+                        PlayProgress.findRecord(data.playRecords, position.sourceApi, position.vodId),
+                    )
                     data.copy(playRecords = PlayProgress.withRecord(data.playRecords, record))
                 }
                 PlayProgress.findRecord(updated.playRecords, position.sourceApi, position.vodId)?.let { saved ->

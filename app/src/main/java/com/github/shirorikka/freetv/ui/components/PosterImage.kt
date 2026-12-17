@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.github.shirorikka.freetv.R
@@ -23,6 +24,7 @@ fun PosterImage(
     posterUrl: String?,
     title: String,
     modifier: Modifier = Modifier.fillMaxSize(),
+    placeholderIconSize: Dp = 32.dp,
 ) {
     if (!posterUrl.isNullOrBlank()) {
         SubcomposeAsyncImage(
@@ -30,17 +32,17 @@ fun PosterImage(
             contentDescription = stringResource(R.string.search_poster_desc, title),
             contentScale = ContentScale.Crop,
             modifier = modifier,
-            loading = { PosterPlaceholder(Modifier.fillMaxSize()) },
-            error = { PosterPlaceholder(Modifier.fillMaxSize()) },
+            loading = { PosterPlaceholder(Modifier.fillMaxSize(), placeholderIconSize) },
+            error = { PosterPlaceholder(Modifier.fillMaxSize(), placeholderIconSize) },
         )
     } else {
-        PosterPlaceholder(modifier)
+        PosterPlaceholder(modifier, placeholderIconSize)
     }
 }
 
 /** 封面占位：居中海报图标。 */
 @Composable
-fun PosterPlaceholder(modifier: Modifier = Modifier) {
+fun PosterPlaceholder(modifier: Modifier = Modifier, iconSize: Dp = 32.dp) {
     Box(
         modifier = modifier,
         contentAlignment = Alignment.Center,
@@ -48,7 +50,7 @@ fun PosterPlaceholder(modifier: Modifier = Modifier) {
         Image(
             painter = painterResource(R.drawable.ic_poster_placeholder),
             contentDescription = stringResource(R.string.search_poster_placeholder_desc),
-            modifier = Modifier.size(32.dp),
+            modifier = Modifier.size(iconSize),
         )
     }
 }

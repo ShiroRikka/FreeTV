@@ -109,7 +109,8 @@ import kotlinx.coroutines.launch
  *
  * - ExoPlayer 只作为渲染表面（[PlayerView.useController] = false），所有控制由
  *   自绘控制层完成：播放/暂停、进度条拖动、倍速菜单（0.5X–2X，偏好持久化）、
- *   锁定/解锁、全屏横竖屏切换、投屏与设置入口；
+ *   锁定/解锁、沉浸式全屏开关（隐藏/显示系统栏，与横竖屏方向切换相互独立）、
+ *   横竖屏方向切换、投屏与设置入口；
  * - 单击画面显隐控制层，播放中 3.5 秒无操作自动隐藏；播放期间屏幕常亮；
  * - 画面手势：水平拖动预览目标时间、松手 seek；左半屏垂直拖动调亮度、
  *   右半屏垂直拖动调音量，拖动时居中显示手势提示（HUD）；手势层位于控制层
@@ -180,14 +181,19 @@ fun PlayerScreen(
 
     val activity = context.findActivity()
 
-    // 沉浸式全屏：进入播放页隐藏系统栏，离开时恢复
-    DisposableEffect(activity) {
+    // 沉浸式全屏：跟随 state.isFullscreen 隐藏/显示系统栏；离开播放页始终恢复系统栏
+    val isFullscreen = state.isFullscreen
+    DisposableEffect(activity, isFullscreen) {
         val window = activity?.window
         val insetsController = window?.let { w ->
             WindowCompat.getInsetsController(w, w.decorView).also { insets ->
                 insets.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                insets.hide(WindowInsetsCompat.Type.systemBars())
+                if (isFullscreen) {
+                    insets.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    insets.show(WindowInsetsCompat.Type.systemBars())
+                }
             }
         }
         onDispose {
@@ -581,6 +587,10 @@ fun PlayerScreen(
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     }
                 },
+                onToggleFullscreen = {
+                    touch()
+                    controller.toggleFullscreen()
+                },
                 onLock = {
                     touch()
                     controller.toggleLock()
@@ -798,6 +808,7 @@ private fun PlayerBottomBar(
     onSpeedSelected: (Float) -> Unit,
     onOpenPanel: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     onLock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -877,6 +888,15 @@ private fun PlayerBottomBar(
                 Text(text = stringResource(R.string.player_episode_panel), color = Color.White)
             }
             Spacer(modifier = Modifier.weight(1f))
+            TextButton(onClick = onToggleFullscreen) {
+                Text(
+                    text = stringResource(
+                        if (state.isFullscreen) R.string.player_fullscreen_exit
+                        else R.string.player_fullscreen_enter,
+                    ),
+                    color = Color.White,
+                )
+            }
             TextButton(onClick = onToggleOrientation) {
                 Text(
                     text = stringResource(

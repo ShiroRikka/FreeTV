@@ -204,7 +204,7 @@ class SearchController(
         val previous = _state.value
         val updatedHistory = recordSearch(previous.searchHistory, trimmed, nowMillisProvider())
         searchHistoryTouched = true
-        _state.value = SearchUiState(
+        _state.value = previous.copy(
             searching = true,
             aggregate = SearchAggregate(
                 groups = emptyList(),
@@ -215,7 +215,6 @@ class SearchController(
             retryingSources = emptySet(),
             sources = sources,
             keyword = trimmed,
-            exactMatchEnabled = previous.exactMatchEnabled,
             currentYear = currentYearProvider(),
             searchHistory = updatedHistory,
         )
@@ -233,6 +232,28 @@ class SearchController(
                 if (token != searchGeneration.get()) state
                 else state.copy(searching = false)
             }
+        }
+    }
+
+    /**
+     * 清空当前搜索结果并返回搜索首页：取消在途搜索与单源重试，递增代次使迟到结果失效；
+     * 清除聚合快照（含失败源）、关键词、播放源过滤、重试状态与搜索中标记。
+     * 保留搜索历史、精确匹配偏好与播放源列表，不触发历史写盘。
+     */
+    fun clearSearch() {
+        searchGeneration.incrementAndGet()
+        searchJob?.cancel()
+        searchJob = null
+        retryJobs.values.forEach { it.cancel() }
+        retryJobs.clear()
+        _state.update { state ->
+            state.copy(
+                searching = false,
+                aggregate = null,
+                sourceFilter = null,
+                retryingSources = emptySet(),
+                keyword = "",
+            )
         }
     }
 

@@ -205,6 +205,26 @@ class PlayerControllerTest {
     }
 
     @Test
+    fun toggleFullscreenFlipsFullscreenState() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        controller.start(listOf(line1, line2), 0, 0)
+        assertTrue(controller.state.value.isFullscreen)
+
+        controller.toggleFullscreen()
+        assertFalse(controller.state.value.isFullscreen)
+        // 全屏切换不影响播放/锁定/控制层显隐
+        assertFalse(controller.state.value.locked)
+        assertFalse(controller.state.value.isPlaying)
+        assertTrue(controller.state.value.controlsVisible)
+
+        controller.toggleFullscreen()
+        assertTrue(controller.state.value.isFullscreen)
+    }
+
+    @Test
     fun togglePlayPauseDelegatesToPlayerAndReflectsState() = runTest {
         val controller = controller(
             InMemoryUserDataStore(),

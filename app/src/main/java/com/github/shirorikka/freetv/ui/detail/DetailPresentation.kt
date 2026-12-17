@@ -33,3 +33,34 @@ fun episodeRanges(total: Int, pageSize: Int = EPISODE_PAGE_SIZE): List<EpisodeRa
         EpisodeRange(start = start, end = minOf(start + pageSize, total))
     }
 }
+
+/** 详情页当前应展示的阶段（纯函数，供页面按路由与控制器状态决定首帧内容）。 */
+enum class DetailScreenPhase {
+    Loading,
+    Error,
+    Content,
+    Empty,
+}
+
+/**
+ * 根据详情页路由主目标（[routeSourceApi], [routeVodId]）与控制器状态解析应展示的阶段：
+ * - 路由指向的播放源已不在配置中（[sourceAvailable] 为 false）→ 错误（等待 [DetailController.failOpen]）；
+ * - 状态尚未对应本路由主目标（例如刚导航到新影片，[DetailController.open] 在首帧后才执行）
+ *   → 加载中，避免闪现上一部影片的详情或空态；详情内切到候选源后主源不变，仍匹配；
+ * - 状态匹配后按 错误 > 内容 > 加载中 > 空态 的顺序展示。
+ */
+fun detailScreenPhase(
+    state: DetailUiState,
+    routeSourceApi: String,
+    routeVodId: String,
+    sourceAvailable: Boolean,
+): DetailScreenPhase {
+    if (!sourceAvailable) return DetailScreenPhase.Error
+    if (!state.matchesRoute(routeSourceApi, routeVodId)) return DetailScreenPhase.Loading
+    return when {
+        state.error -> DetailScreenPhase.Error
+        state.detail != null -> DetailScreenPhase.Content
+        state.loading -> DetailScreenPhase.Loading
+        else -> DetailScreenPhase.Empty
+    }
+}

@@ -46,7 +46,7 @@ data class PlayRecord(
     val updatedAtMillis: Long = 0L,
 ) {
     /** 唯一键是否有效：播放源 api 与影片 id 都不能为空白。 */
-    val hasValidKey: Boolean get() = sourceApi.isNotBlank() && vodId.isNotBlank()
+    val hasValidKey: Boolean get() = hasValidKey(sourceApi, vodId)
 
     /** 是否属于唯一键（[sourceApi], [vodId]）对应的影片。 */
     fun matches(sourceApi: String, vodId: String): Boolean =
@@ -73,6 +73,10 @@ data class PlayRecord(
     fun sameContentAs(other: PlayRecord?): Boolean =
         other != null && copy(updatedAtMillis = 0L) == other.copy(updatedAtMillis = 0L)
 }
+
+/** 收藏 / 播放记录共用的唯一键有效性判定：播放源 api 与影片 id 都不能为空白。 */
+fun hasValidKey(sourceApi: String, vodId: String): Boolean =
+    sourceApi.isNotBlank() && vodId.isNotBlank()
 
 /** 播放记录最多保留的条数：超出时只保留最近更新的记录，避免偏好文件无限增长。 */
 const val MAX_PLAY_RECORDS: Int = 500

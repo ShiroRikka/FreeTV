@@ -26,6 +26,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.data.search.MovieSourceCandidate
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
@@ -104,6 +106,13 @@ fun FreeTvNavHost(
         }
     }
 
+    // 播放历史与“继续观看”续播共用：启动播放并进入播放页（续播位置由 PlayerController 按记录恢复）
+    val startResumePlayback: (List<PlayLine>, Int, Int, PlaybackMovieInfo) -> Unit =
+        { lines, lineIndex, episodeIndex, movie ->
+            playerController.start(lines, lineIndex, episodeIndex, movie)
+            navController.navigate(SecondaryDestination.Player)
+        }
+
     LaunchedEffect(configController) {
         configController.start()
     }
@@ -167,19 +176,13 @@ fun FreeTvNavHost(
                             // 继续观看续播（issue #37）：与历史续播相同的校验——按点击时的最新配置
                             // 源与启用状态校验记录，成功则以记录的线路/集启动播放并进入播放页
                             // （续播位置由 PlayerController 按记录恢复）；失败返回结果由搜索页温和提示
-                            val currentSources = configController.state.value.config?.sources.orEmpty()
-                            val enabledApis = sourceSettingsController
-                                .settingsFor(currentSources)
-                                .enabledSources
-                                .mapTo(HashSet()) { it.api }
+                            val inputs = resumeInputs(configController, sourceSettingsController)
                             continueWatchingController.resume(
                                 record = record,
-                                sources = currentSources,
-                                enabledSourceApis = enabledApis,
-                            ) { lines, lineIndex, episodeIndex, movie ->
-                                playerController.start(lines, lineIndex, episodeIndex, movie)
-                                navController.navigate(SecondaryDestination.Player)
-                            }
+                                sources = inputs.sources,
+                                enabledSourceApis = inputs.enabledSourceApis,
+                                onStart = startResumePlayback,
+                            )
                         },
                         onOpenContinueDetail = { record ->
                             // 续播降级“去详情”：按记录的源与影片重新进入详情页（清掉残留候选并强制
@@ -213,19 +216,13 @@ fun FreeTvNavHost(
                             // 历史续播（issue #36）：按点击时的最新配置源与启用状态校验记录，
                             // 成功则以记录的线路/集与影片元信息启动播放并进入播放页（续播位置由
                             // PlayerController 按记录恢复）；失败返回对应结果由收藏页温和提示
-                            val currentSources = configController.state.value.config?.sources.orEmpty()
-                            val enabledApis = sourceSettingsController
-                                .settingsFor(currentSources)
-                                .enabledSources
-                                .mapTo(HashSet()) { it.api }
+                            val inputs = resumeInputs(configController, sourceSettingsController)
                             playbackResumeController.resume(
                                 record = record,
-                                sources = currentSources,
-                                enabledSourceApis = enabledApis,
-                            ) { lines, lineIndex, episodeIndex, movie ->
-                                playerController.start(lines, lineIndex, episodeIndex, movie)
-                                navController.navigate(SecondaryDestination.Player)
-                            }
+                                sources = inputs.sources,
+                                enabledSourceApis = inputs.enabledSourceApis,
+                                onStart = startResumePlayback,
+                            )
                         },
                     )
                 }
@@ -261,6 +258,9 @@ fun FreeTvNavHost(
                     DetailScreen(
                         controller = detailController,
                         favoritesController = favoritesController,
+                        routeSourceApi = sourceApi,
+                        routeVodId = vodId,
+                        sourceAvailable = source != null,
                         onPlayEpisode = { lines, lineIndex, episodeIndex ->
                             val current = detailController.state.value
                             val detail = current.detail
@@ -309,4 +309,22 @@ fun FreeTvNavHost(
             }
         }
     }
+}
+
+/** 点击续播时的最新配置快照：全部播放源（含禁用）与已启用源 api 集合。 */
+private data class ResumeInputs(
+    val sources: List<PlaySource>,
+    val enabledSourceApis: Set<String>,
+)
+
+private fun resumeInputs(
+    configController: ConfigController,
+    sourceSettingsController: SourceSettingsController,
+): ResumeInputs {
+    val sources = configController.state.value.config?.sources.orEmpty()
+    val enabledApis = sourceSettingsController
+        .settingsFor(sources)
+        .enabledSources
+        .mapTo(HashSet()) { it.api }
+    return ResumeInputs(sources = sources, enabledSourceApis = enabledApis)
 }

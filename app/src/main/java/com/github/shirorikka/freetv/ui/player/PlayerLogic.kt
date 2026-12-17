@@ -3,6 +3,7 @@ package com.github.shirorikka.freetv.ui.player
 import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.data.user.UserData
+import com.github.shirorikka.freetv.ui.history.formatPlaybackClock
 
 /**
  * 播放页 UI 状态（纯数据，可在 JVM 上测）。
@@ -24,6 +25,7 @@ import com.github.shirorikka.freetv.data.user.UserData
  * @param autoNextEpisode “自动下一集”开关（来自用户偏好，默认开启）。
  * @param locked 控制层是否锁定：锁定时只保留解锁与必要返回。
  * @param controlsVisible 自定义控制层当前是否可见；锁定时固定为 true 以保证解锁入口可见。
+ * @param isFullscreen 是否处于沉浸式全屏（隐藏系统栏）；与横竖屏方向切换相互独立。
  * @param panelVisible 选集/换源底部面板是否展开；展开时控制层保持可见、自动隐藏计时暂停。
  * @param castActive 是否正在投屏：投屏期间本地播放器保持暂停，换集/换线只准备不播放。
  * @param wasPlayingBeforeCast 投屏开始前本地是否正在播放（或正在缓冲准备播放）；
@@ -47,6 +49,7 @@ data class PlayerUiState(
     val autoNextEpisode: Boolean = UserData.DEFAULT_AUTO_NEXT_EPISODE,
     val locked: Boolean = false,
     val controlsVisible: Boolean = true,
+    val isFullscreen: Boolean = true,
     val panelVisible: Boolean = false,
     val castActive: Boolean = false,
     val wasPlayingBeforeCast: Boolean = false,
@@ -87,6 +90,20 @@ data class PlayerUiState(
         }
     }
 }
+
+/**
+ * 清空当前集的播放进度与结束/缓冲/播放态（换集、换线、重试、重播、自动下一集共用）：
+ * 位置与时长归零、结束态与结束去重标记清除、回到暂停。默认清除结束去重标记，
+ * 自动下一集需要在推进后保留 [endHandled] 去重，可显式传 true。
+ */
+fun PlayerUiState.resetPlaybackProgress(endHandled: Boolean = false): PlayerUiState = copy(
+    isPlaying = false,
+    buffering = false,
+    playbackEnded = false,
+    endHandled = endHandled,
+    durationMs = 0L,
+    positionMs = 0L,
+)
 
 /**
  * 播放结束（STATE_ENDED）的纯状态机结果（issue #33）：
@@ -185,26 +202,16 @@ object PlayerLogic {
             failedLines = failed,
             showError = false,
             allLinesFailed = true,
-            isPlaying = false,
-            buffering = false,
-            playbackEnded = false,
-            endHandled = false,
             panelVisible = false,
-        )
+        ).resetPlaybackProgress()
         return state.copy(
             lineIndex = next,
             episodeIndex = episodeIndexIn(state.lines[next], state.currentEpisode?.name),
             failedLines = failed,
             showError = false,
             allLinesFailed = false,
-            isPlaying = false,
-            buffering = false,
-            playbackEnded = false,
-            endHandled = false,
-            durationMs = 0L,
-            positionMs = 0L,
             panelVisible = false,
-        )
+        ).resetPlaybackProgress()
     }
 
     /** 用户手动点选某集：仅换集，同时清除错误态（重新尝试）与结束态。 */
@@ -215,13 +222,7 @@ object PlayerLogic {
             episodeIndex = episodeIndex,
             showError = false,
             allLinesFailed = false,
-            isPlaying = false,
-            buffering = false,
-            playbackEnded = false,
-            endHandled = false,
-            durationMs = 0L,
-            positionMs = 0L,
-        )
+        ).resetPlaybackProgress()
     }
 
     /** 用户手动点选某条线路：切到该线路，集名相同的集保持选中；清除错误态与结束态。 */
@@ -232,13 +233,7 @@ object PlayerLogic {
             episodeIndex = episodeIndexIn(line, state.currentEpisode?.name),
             showError = false,
             allLinesFailed = false,
-            isPlaying = false,
-            buffering = false,
-            playbackEnded = false,
-            endHandled = false,
-            durationMs = 0L,
-            positionMs = 0L,
-        )
+        ).resetPlaybackProgress()
     }
 
     /**
@@ -282,19 +277,9 @@ object PlayerLogic {
 
     /**
      * 播放进度时间文案：不足 1 小时显示 mm:ss，超过 1 小时显示 h:mm:ss；
-     * 负数/未知按 00:00 处理。
+     * 负数/未知按 00:00 处理。与播放记录列表共用同一实现（[formatPlaybackClock]）。
      */
-    fun formatTime(ms: Long): String {
-        val totalSeconds = ms.coerceAtLeast(0L) / 1000L
-        val seconds = totalSeconds % 60L
-        val minutes = (totalSeconds / 60L) % 60L
-        val hours = totalSeconds / 3600L
-        return if (hours > 0L) {
-            String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
-        } else {
-            String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
-        }
-    }
+    fun formatTime(ms: Long): String = formatPlaybackClock(ms)
 
     /** 更新播放倍速（规范化后写入状态）。 */
     fun setSpeed(state: PlayerUiState, speed: Float): PlayerUiState =
@@ -386,14 +371,8 @@ object PlayerLogic {
                     episodeIndex = episodeIndex + 1,
                     showError = false,
                     allLinesFailed = false,
-                    isPlaying = false,
-                    buffering = false,
-                    playbackEnded = false,
-                    endHandled = true,
-                    durationMs = 0L,
-                    positionMs = 0L,
                     panelVisible = false,
-                ),
+                ).resetPlaybackProgress(endHandled = true),
             )
         }
         return PlaybackEndOutcome.ShowEnded(
@@ -413,13 +392,7 @@ object PlayerLogic {
      * 让同一集可以重新播放并在再次播完后重新触发自动下一集/结束态。
      */
     fun replay(state: PlayerUiState): PlayerUiState =
-        state.copy(
-            isPlaying = false,
-            buffering = false,
-            playbackEnded = false,
-            endHandled = false,
-            positionMs = 0L,
-        )
+        state.resetPlaybackProgress()
 
     /** 锁定/解锁控制层；锁定时收起选集面板并始终显示控制层，保证解锁入口可见。 */
     fun toggleLocked(state: PlayerUiState): PlayerUiState =
@@ -432,6 +405,10 @@ object PlayerLogic {
     /** 单击画面切换控制层显隐；锁定或选集面板展开时不隐藏。 */
     fun toggleControls(state: PlayerUiState): PlayerUiState =
         if (state.locked || state.panelVisible) state else state.copy(controlsVisible = !state.controlsVisible)
+
+    /** 切换沉浸式全屏（隐藏/显示系统栏）；与横竖屏方向切换相互独立。 */
+    fun toggleFullscreen(state: PlayerUiState): PlayerUiState =
+        state.copy(isFullscreen = !state.isFullscreen)
 
     /** 显示控制层。 */
     fun showControls(state: PlayerUiState): PlayerUiState =

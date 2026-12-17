@@ -34,7 +34,7 @@ import com.github.shirorikka.freetv.ui.settings.SettingsController
  * “我的”一级 Tab：主题模式三选一（跟随系统/浅色/深色，选择立即生效并持久化）、
  * “播放源”区块（配置 URL、刷新、错误重试，以及每个播放源的启用开关、
  * 上移/下移排序与已启用/总数展示）、图片缓存清理（含结果反馈）
- * 与关于（应用名、版本）。整页纵向滚动，小屏下各区块也不会被挤出屏幕。
+ * 与关于（应用名、静态应用简介、版本）。整页纵向滚动，小屏下各区块也不会被挤出屏幕。
  */
 @Composable
 fun MineScreen(
@@ -191,6 +191,11 @@ private fun AboutSection(appInfo: AppInfo) {
             text = appInfo.name,
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = stringResource(R.string.mine_about_description),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (appInfo.versionName.isNotBlank()) {
             Text(

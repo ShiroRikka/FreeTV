@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * MyTV 风格主题的配色契约：浅色/深色两套 ColorScheme 都使用品牌主色 #22C55E，
+ * FreeTV 主题的配色契约：浅色/深色两套 ColorScheme 都使用品牌主色 #22C55E，
  * 并且背景与前景各自适配对应明暗模式。
  */
 class ThemeTest {

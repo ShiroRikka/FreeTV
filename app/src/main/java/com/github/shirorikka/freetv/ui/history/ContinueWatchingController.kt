@@ -43,6 +43,50 @@ data class ResumeOutcome(
 ) {
     /** 是否已校验通过并调用启动回调进入播放。 */
     val started: Boolean get() = result == ResumeResult.Success
+
+    companion object {
+        /**
+         * 把续播校验结果映射为带提示文案与"去详情"降级标记的 [ResumeOutcome]：
+         * 收藏页历史续播与搜索首屏"继续观看"共用同一映射。
+         *
+         * @param result 底层续播校验结果。
+         * @param record 本次续播使用的播放记录（用于判定能否降级去详情）。
+         * @param sources 当前配置的全部播放源（含禁用源）。
+         */
+        fun from(
+            result: ResumeResult,
+            record: PlayRecord,
+            sources: List<PlaySource>,
+        ): ResumeOutcome {
+            val canOpenDetail = record.hasValidKey &&
+                record.lineIndex >= 0 &&
+                record.episodeIndex >= 0 &&
+                sources.any { it.api == record.sourceApi.trim() }
+            return when (result) {
+                ResumeResult.Success -> ResumeOutcome(result, messageRes = null, canOpenDetail = false)
+                ResumeResult.SourceMissing -> ResumeOutcome(
+                    result = result,
+                    messageRes = R.string.resume_source_missing,
+                    canOpenDetail = false,
+                )
+                ResumeResult.SourceDisabled -> ResumeOutcome(
+                    result = result,
+                    messageRes = R.string.resume_source_disabled,
+                    canOpenDetail = canOpenDetail,
+                )
+                ResumeResult.DetailFailed -> ResumeOutcome(
+                    result = result,
+                    messageRes = R.string.resume_detail_failed,
+                    canOpenDetail = canOpenDetail,
+                )
+                ResumeResult.RecordInvalid -> ResumeOutcome(
+                    result = result,
+                    messageRes = R.string.resume_record_invalid,
+                    canOpenDetail = canOpenDetail,
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -100,36 +144,6 @@ class ContinueWatchingController(
             enabledSourceApis = enabledSourceApis,
             onStart = onStart,
         )
-        val canOpenDetail = record.hasValidKey &&
-            record.lineIndex >= 0 &&
-            record.episodeIndex >= 0 &&
-            sources.any { it.api == record.sourceApi.trim() }
-        return when (result) {
-            ResumeResult.Success -> ResumeOutcome(result, messageRes = null, canOpenDetail = false)
-
-            ResumeResult.SourceMissing -> ResumeOutcome(
-                result = result,
-                messageRes = R.string.resume_source_missing,
-                canOpenDetail = false,
-            )
-
-            ResumeResult.SourceDisabled -> ResumeOutcome(
-                result = result,
-                messageRes = R.string.resume_source_disabled,
-                canOpenDetail = canOpenDetail,
-            )
-
-            ResumeResult.DetailFailed -> ResumeOutcome(
-                result = result,
-                messageRes = R.string.resume_detail_failed,
-                canOpenDetail = canOpenDetail,
-            )
-
-            ResumeResult.RecordInvalid -> ResumeOutcome(
-                result = result,
-                messageRes = R.string.resume_record_invalid,
-                canOpenDetail = canOpenDetail,
-            )
-        }
+        return ResumeOutcome.from(result = result, record = record, sources = sources)
     }
 }

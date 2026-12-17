@@ -2,7 +2,7 @@ package com.github.shirorikka.freetv.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// MyTV 品牌主色：清爽绿。
+// FreeTV 品牌主色：清爽绿。
 val BrandGreen = Color(0xFF22C55E)
 
 // 浅色配色：柔和绿调白底 + 深色文字。

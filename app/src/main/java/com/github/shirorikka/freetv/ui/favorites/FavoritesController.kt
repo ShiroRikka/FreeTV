@@ -98,7 +98,7 @@ class FavoritesController(
      * 缺少源 api 或影片 id 的条目不合法，直接忽略。
      */
     fun toggleFavorite(favorite: Favorite) {
-        if (!favorite.hasValidKey()) return
+        if (!favorite.hasValidKey) return
         val key = favorite.key
         val now = clock()
         synchronized(localLock) {
@@ -121,7 +121,7 @@ class FavoritesController(
      * 保留原保存时间与排序位置，不重复插入；不存在时以 [clock] 当前时间新增并排在最前。
      */
     fun addFavorite(favorite: Favorite) {
-        if (!favorite.hasValidKey()) return
+        if (!favorite.hasValidKey) return
         val key = favorite.key
         val now = clock()
         synchronized(localLock) {
@@ -174,5 +174,4 @@ class FavoritesController(
         }
     }
 
-    private fun Favorite.hasValidKey(): Boolean = sourceApi.isNotBlank() && vodId.isNotBlank()
 }

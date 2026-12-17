@@ -6,7 +6,6 @@
     <string name="nav_mine">我的</string>
     <string name="nav_detail">详情</string>
     <string name="nav_player">播放</string>
-    <string name="nav_config">配置</string>
 
     <string name="screen_search_title">聚合搜索</string>
     <string name="screen_favorites_title">收藏</string>
@@ -47,13 +46,12 @@
     <string name="mine_cache_failed">缓存清理失败，请稍后重试</string>
     <string name="mine_about_section">关于</string>
     <string name="mine_about_version">版本 %1$s (%2$d)</string>
-    <string name="screen_config_title">播放源配置</string>
+    <string name="mine_about_description">本地、离线、零后端的影视聚合播放器：不内置任何播放源，由用户自行提供播放源配置进行搜索与播放。</string>
 
     <string name="config_url_label">配置 URL</string>
     <string name="config_save_url">保存并生效</string>
     <string name="config_refresh">立即刷新</string>
     <string name="config_loading">正在加载播放源配置…</string>
-    <string name="config_sources_count">已加载 %1$d 个播放源</string>
     <string name="config_sources_enabled_count">已启用 %1$d / 共 %2$d 个播放源</string>
     <string name="config_source_toggle">启用 %1$s</string>
     <string name="config_source_move_up">上移 %1$s</string>
@@ -71,8 +69,7 @@
     <string name="search_filter_all">全部</string>
     <string name="search_source_count">%1$d 个源</string>
     <string name="search_no_results">未找到相关影片</string>
-    <string name="search_group_failed">该源查询失败</string>
-    <string name="search_no_sources">没有可用播放源，请先在配置页加载播放源配置</string>
+    <string name="search_no_sources">没有可用播放源，请先在“我的”页加载播放源配置</string>
     <string name="search_all_failed">全部播放源查询失败，可展开“失败”列表查看原因并重试单个源</string>
     <string name="search_failed_count">失败 %1$d</string>
     <string name="search_failure_timeout">请求超时</string>
@@ -89,6 +86,7 @@
     <string name="search_episode_count">%1$d 集</string>
     <string name="search_poster_desc">%1$s 封面</string>
     <string name="search_poster_placeholder_desc">暂无封面</string>
+    <string name="search_clear_home">清空搜索并返回搜索首页</string>
     <string name="search_recent_title">最近搜索</string>
     <string name="search_recent_clear">清空</string>
     <string name="search_recent_remove">移除 %1$s</string>
@@ -127,7 +125,8 @@
     <string name="player_play">播放</string>
     <string name="player_pause">暂停</string>
     <string name="player_speed">倍速 %1$s</string>
-    <string name="player_speed_menu">选择倍速</string>
+    <string name="player_fullscreen_enter">全屏</string>
+    <string name="player_fullscreen_exit">退出全屏</string>
     <string name="player_rotate_landscape">横屏</string>
     <string name="player_rotate_portrait">竖屏</string>
     <string name="player_lock">锁定</string>

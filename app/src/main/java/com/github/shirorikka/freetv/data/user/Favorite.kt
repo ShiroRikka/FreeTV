@@ -46,6 +46,9 @@ data class Favorite(
 ) {
     /** 唯一键（sourceApi + vodId）。 */
     val key: FavoriteKey get() = FavoriteKey(sourceApi, vodId)
+
+    /** 唯一键是否有效（与 [PlayRecord.hasValidKey] 共用同一规则）。 */
+    val hasValidKey: Boolean get() = hasValidKey(sourceApi, vodId)
 }
 
 /**

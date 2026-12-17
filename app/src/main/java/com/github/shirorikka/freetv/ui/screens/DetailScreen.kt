@@ -1,6 +1,5 @@
 package com.github.shirorikka.freetv.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -49,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,9 +59,13 @@ import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.MovieDetail
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.ui.components.FavoriteToggleButton
+import com.github.shirorikka.freetv.ui.components.PosterImage
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.detail.DetailSourceOption
+import com.github.shirorikka.freetv.ui.detail.DetailScreenPhase
 import com.github.shirorikka.freetv.ui.detail.DetailUiState
+import com.github.shirorikka.freetv.ui.detail.detailScreenPhase
+import com.github.shirorikka.freetv.ui.detail.matches
 import com.github.shirorikka.freetv.ui.detail.EpisodeRange
 import com.github.shirorikka.freetv.ui.detail.detailMetadata
 import com.github.shirorikka.freetv.ui.detail.episodeRanges
@@ -93,39 +95,56 @@ private const val SYNOPSIS_COLLAPSED_LINES = 3
  *   [FavoritesController]，与搜索卡片、收藏 Tab 实时同步；未加载出详情（加载中/
  *   失败/空）时不显示收藏按钮；
  * - 点选任意一集回调 [onPlayEpisode]（携带全部线路与选中下标）进入播放；
- * - 有候选源时展示播放源列表，当前源高亮；点选其他源由控制器重新拉取并切换，
- *   切换失败时仅当前源报错，源列表仍可见以便重试或切回已加载源；
- * - 无候选时仅主源可用，不展示源切换行；
+ * - 始终展示当前播放源（单个源时展示为不可切换的当前源行；有候选源时展示可切换列表），
+ *   当前源高亮；点选其他源由控制器重新拉取并切换，切换失败时仅当前源报错，源列表仍可见
+ *   以便重试或切回已加载源；
+ * - 首帧按路由主目标（[routeSourceApi], [routeVodId]）匹配控制器状态：尚未打开当前影片时
+ *   展示加载中，不闪现上一部影片或空态；详情内切到候选源再返回时主源仍匹配，保留选中状态；
  * - 加载中、加载失败（[onRetry] 重试当前选中源）、空详情、无可播放线路均有明确提示。
  */
 @Composable
 fun DetailScreen(
     controller: DetailController,
     favoritesController: FavoritesController,
+    routeSourceApi: String,
+    routeVodId: String,
+    sourceAvailable: Boolean,
     onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
     onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
     val favorites by favoritesController.favorites.collectAsState()
-    val detail = state.detail
-    val title = detail?.title ?: stringResource(R.string.nav_detail)
+    val phase = detailScreenPhase(state, routeSourceApi, routeVodId, sourceAvailable)
+    // 只有状态已对应本路由主目标时才展示其标题/源区，避免首帧闪现上一部影片的内容
+    val routeMatched = sourceAvailable && state.matchesRoute(routeSourceApi, routeVodId)
+    val title = if (routeMatched) {
+        state.detail?.title ?: stringResource(R.string.nav_detail)
+    } else {
+        stringResource(R.string.nav_detail)
+    }
     val selectedSource = state.selectedSource
     val selectedVodId = state.selectedVodId
     // 收藏键跟随当前选中源：切换播放源后显示该源自己的收藏状态（同片多源各自独立）
-    val isFavorite = selectedSource != null && selectedVodId != null &&
+    val isFavorite = routeMatched && selectedSource != null && selectedVodId != null &&
         favorites.any { it.sourceApi == selectedSource.api && it.vodId == selectedVodId }
+    val sourceHeader: @Composable () -> Unit = {
+        if (routeMatched && state.sources.isNotEmpty()) {
+            SourceSwitcher(state = state, onSelectSource = controller::selectSource)
+        }
+    }
 
-    when {
-        state.error -> DetailStateLayout(
+    when (phase) {
+        DetailScreenPhase.Error -> DetailStateLayout(
             title = title,
             onBack = onBack,
-            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+            header = sourceHeader,
         ) {
             ErrorHint(onRetry = onRetry)
         }
 
-        detail != null -> {
+        DetailScreenPhase.Content -> {
+            val detail = state.detail ?: return
             val favorite = if (selectedSource != null && selectedVodId != null) {
                 favoriteForDetail(selectedSource, selectedVodId, detail)
             } else {
@@ -143,18 +162,18 @@ fun DetailScreen(
             )
         }
 
-        state.loading -> DetailStateLayout(
+        DetailScreenPhase.Loading -> DetailStateLayout(
             title = title,
             onBack = onBack,
-            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+            header = sourceHeader,
         ) {
             LoadingHint()
         }
 
-        else -> DetailStateLayout(
+        DetailScreenPhase.Empty -> DetailStateLayout(
             title = title,
             onBack = onBack,
-            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+            header = sourceHeader,
         ) {
             EmptyHint()
         }
@@ -198,7 +217,7 @@ private fun DetailContent(
             )
         }
 
-        if (state.canSwitchSource) {
+        if (state.sources.isNotEmpty()) {
             item(key = "sources") {
                 SourceSwitcher(
                     state = state,
@@ -351,43 +370,22 @@ private fun HeroBackdrop(posterUrl: String?) {
     }
 }
 
-/** 前景圆角海报；无封面或加载失败时显示占位图标。 */
+/** 前景圆角海报；复用共享 [PosterImage]，无封面或加载失败时显示占位图标。 */
 @Composable
 private fun HeroPoster(
     posterUrl: String?,
     title: String,
 ) {
-    val posterModifier = Modifier
-        .width(HERO_POSTER_WIDTH)
-        .aspectRatio(2f / 3f)
-        .clip(MaterialTheme.shapes.medium)
-        .background(MaterialTheme.colorScheme.surfaceVariant)
-    if (!posterUrl.isNullOrBlank()) {
-        SubcomposeAsyncImage(
-            model = posterUrl,
-            contentDescription = stringResource(R.string.search_poster_desc, title),
-            contentScale = ContentScale.Crop,
-            modifier = posterModifier,
-            loading = { PosterPlaceholder(Modifier.fillMaxSize()) },
-            error = { PosterPlaceholder(Modifier.fillMaxSize()) },
-        )
-    } else {
-        PosterPlaceholder(posterModifier)
-    }
-}
-
-@Composable
-private fun PosterPlaceholder(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.ic_poster_placeholder),
-            contentDescription = stringResource(R.string.search_poster_placeholder_desc),
-            modifier = Modifier.size(36.dp),
-        )
-    }
+    PosterImage(
+        posterUrl = posterUrl,
+        title = title,
+        modifier = Modifier
+            .width(HERO_POSTER_WIDTH)
+            .aspectRatio(2f / 3f)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        placeholderIconSize = 36.dp,
+    )
 }
 
 /** 单条元信息（年份/分类/备注）的半透明胶囊标签。 */
@@ -504,9 +502,10 @@ private fun SynopsisSection(synopsis: String) {
 }
 
 /**
- * 详情内可切换播放源列表：主源在首位、其后为同片候选（按配置顺序），
+ * 详情当前播放源区：主源在首位、其后为同片候选（按配置顺序），
  * 当前选中源以 FilterChip 高亮；横向滚动避免源多时挤压。
- * 仅主源（无候选）时不渲染，保持单源详情的原布局。
+ * 仅主源（无候选）时仍展示当前源标签（单个已选中的 chip，不可切换），
+ * 满足"当前选中播放源始终可见"；有候选时可点选其他源切换。
  */
 @Composable
 private fun SourceSwitcher(
@@ -514,7 +513,8 @@ private fun SourceSwitcher(
     onSelectSource: (DetailSourceOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!state.canSwitchSource) return
+    if (state.sources.isEmpty()) return
+    val switchable = state.canSwitchSource
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = stringResource(R.string.detail_source_title),
@@ -531,11 +531,10 @@ private fun SourceSwitcher(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             state.sources.forEach { option ->
-                val selected = option.source.api == state.selectedSource?.api &&
-                    option.vodId == state.selectedVodId
+                val selected = option.matches(state.selectedSource, state.selectedVodId)
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelectSource(option) },
+                    onClick = { if (switchable) onSelectSource(option) },
                     label = {
                         Text(
                             text = if (option.episodeCount != null) {

@@ -326,18 +326,24 @@ class DetailRepositoryTest {
     }
 
     @Test
-    fun primaryNonSuccessCodeFallsBackToDetail() = runTest {
-        val api = ScriptedSourceApi(
+    fun nonOneOrMissingCodeIsAcceptedWhenListAndVodIdAreValid() = runTest {
+        // 部分源省略或返回变体 code：只要 list/首条目 vod_id/片名有效就接受，不回退
+        val variant = ScriptedSourceApi(
+            responses = mapOf(primaryUrl() to detailResponse(code = 0)),
+        )
+        val detailVariant = DetailRepository(variant).fetchDetail(source, movieId)
+        assertEquals("测试影片", detailVariant.title)
+        assertEquals(listOf(primaryUrl()), variant.fetchedUrls)
+
+        val noCode = ScriptedSourceApi(
             responses = mapOf(
-                primaryUrl() to detailResponse(code = 0),
-                fallbackUrl() to detailResponse(name = "回退影片"),
+                primaryUrl() to
+                    """{"list":[{"vod_id":42,"vod_name":"无 code 影片","vod_play_from":"m3u8","vod_play_url":"第01集${'$'}https://a/1.m3u8"}]}""",
             ),
         )
-
-        val detail = DetailRepository(api).fetchDetail(source, movieId)
-
-        assertEquals("回退影片", detail.title)
-        assertEquals(listOf(primaryUrl(), fallbackUrl()), api.fetchedUrls)
+        val detailNoCode = DetailRepository(noCode).fetchDetail(source, movieId)
+        assertEquals("无 code 影片", detailNoCode.title)
+        assertEquals(listOf(primaryUrl()), noCode.fetchedUrls)
     }
 
     @Test
@@ -450,7 +456,7 @@ class DetailRepositoryTest {
 
     @Test
     fun badResponsesFailAfterTryingBothContracts() = runTest {
-        // 空 list / 非成功 code / 缺 vod_id / 缺片名 / 脏 JSON：两次都不可用时按失败处理
+        // 空 list / 缺 list / 缺 vod_id / 缺片名 / 脏 JSON：两次都不可用时按失败处理
         for (bad in listOf(
             """{"code":1,"list":[]}""",
             """{"code":0,"msg":"数据为空"}""",

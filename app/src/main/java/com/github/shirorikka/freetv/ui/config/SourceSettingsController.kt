@@ -90,7 +90,6 @@ class SourceSettingsController(
             }
             prefs.value = mergePreferences(stored = stored, local = prefs.value)
             refreshState()
-            refreshState()
         }
     }
 

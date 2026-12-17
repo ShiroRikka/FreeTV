@@ -6,7 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// MyTV 风格字号层级：页面标题加粗，正文与辅助信息逐级递减。
+// Material 3 风格字号层级：页面标题加粗，正文与辅助信息逐级递减。
 val Typography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.Default,

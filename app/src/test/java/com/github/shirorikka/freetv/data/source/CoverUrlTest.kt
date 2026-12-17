@@ -91,4 +91,64 @@ class CoverUrlTest {
         assertNull(CoverUrl.normalize("/upload/a.jpg", "not a url"))
         assertNull(CoverUrl.normalize("/upload/a.jpg", "ftp://api.example.com/vod"))
     }
+
+    @Test
+    fun absoluteHttpAndHttpsUrlsAreKeptTrimmedAndVerbatim() {
+        val api = "https://a.example/api.php/provide/vod"
+        assertEquals("https://pic.example/a.jpg", CoverUrl.normalize("https://pic.example/a.jpg", api))
+        assertEquals("http://pic.example/a.jpg", CoverUrl.normalize("http://pic.example/a.jpg", api))
+        assertEquals(
+            "https://ddmf.net//upload/vod/20211002/a.jpg",
+            CoverUrl.normalize("https://ddmf.net//upload/vod/20211002/a.jpg", api),
+        )
+        assertEquals(
+            "https://pic.example/a.jpg",
+            CoverUrl.normalize("  https://pic.example/a.jpg  ", api),
+        )
+    }
+
+    @Test
+    fun protocolRelativeUrlGetsHttpsSchemeAfterTrim() {
+        val api = "https://a.example/api.php/provide/vod"
+        assertEquals("https://img.example/cover.jpg", CoverUrl.normalize("//img.example/cover.jpg", api))
+        assertEquals("https://img.example/cover.jpg", CoverUrl.normalize(" //img.example/cover.jpg ", api))
+    }
+
+    @Test
+    fun relativePathsResolveAgainstSourceApiOriginIncludingPortAndQuery() {
+        val api = "https://a.example/api.php/provide/vod"
+        assertEquals("https://a.example/upload/cover.jpg", CoverUrl.normalize("/upload/cover.jpg", api))
+        assertEquals("https://a.example/upload/cover.jpg", CoverUrl.normalize("upload/cover.jpg", api))
+        assertEquals(
+            "https://a.example:8443/upload/cover.jpg",
+            CoverUrl.normalize("/upload/cover.jpg", "https://a.example:8443/api.php/provide/vod?key=x"),
+        )
+        assertEquals(
+            "http://a.example/t/cover.jpg",
+            CoverUrl.normalize("t/cover.jpg", "http://a.example/api.php/provide/vod/"),
+        )
+    }
+
+    @Test
+    fun blankNullAndDirtyValuesBecomeNull() {
+        val api = "https://a.example/api.php/provide/vod"
+        assertNull(CoverUrl.normalize(null, api))
+        assertNull(CoverUrl.normalize("", api))
+        assertNull(CoverUrl.normalize("   ", api))
+        assertNull(CoverUrl.normalize("javascript:alert(1)", api))
+        assertNull(CoverUrl.normalize("data:image/png;base64,AAAA", api))
+        assertNull(CoverUrl.normalize("ftp://pic.example/a.jpg", api))
+        assertNull(CoverUrl.normalize("http://", api))
+        assertNull(CoverUrl.normalize("https:///no-host.jpg", api))
+        assertNull(CoverUrl.normalize("//", api))
+        assertNull(CoverUrl.normalize("not a url", api))
+        assertNull(CoverUrl.normalize("https://pic.example/a b.jpg", api))
+    }
+
+    @Test
+    fun relativePathWithUnusableApiOriginBecomesNull() {
+        assertNull(CoverUrl.normalize("/upload/cover.jpg", ""))
+        assertNull(CoverUrl.normalize("/upload/cover.jpg", "a.example/api.php"))
+        assertNull(CoverUrl.normalize("upload/cover.jpg", "ftp://a.example/api.php"))
+    }
 }

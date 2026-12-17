@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +62,7 @@ import com.github.shirorikka.freetv.ui.components.PosterImage
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
 import com.github.shirorikka.freetv.ui.favorites.resolveFavoriteSource
 import com.github.shirorikka.freetv.ui.history.PlayHistoryController
+import com.github.shirorikka.freetv.ui.history.ResumeOutcome
 import com.github.shirorikka.freetv.ui.history.formatPlaybackClock
 import com.github.shirorikka.freetv.ui.history.historyEpisodeLabel
 import com.github.shirorikka.freetv.ui.history.historyKey
@@ -111,12 +113,7 @@ fun FavoritesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val sourceMissingHint = stringResource(R.string.favorite_source_missing)
-    val resumeFailureMessages = mapOf(
-        ResumeResult.SourceMissing to stringResource(R.string.resume_source_missing),
-        ResumeResult.SourceDisabled to stringResource(R.string.resume_source_disabled),
-        ResumeResult.DetailFailed to stringResource(R.string.resume_detail_failed),
-        ResumeResult.RecordInvalid to stringResource(R.string.resume_record_invalid),
-    )
+    val context = LocalContext.current
 
     // 播放器在播放页直接写存储，不经过历史控制器：进入收藏页/切到历史分段时刷新
     LaunchedEffect(Unit) { playHistoryController.refresh() }
@@ -163,17 +160,19 @@ fun FavoritesScreen(
                         if (resumingKey == null) {
                             resumingKey = record.historyKey()
                             scope.launch {
-                                val result = try {
-                                    onResumeRecord(record)
+                                val outcome = try {
+                                    val result = onResumeRecord(record)
+                                    ResumeOutcome.from(result, record, sources)
                                 } catch (cause: CancellationException) {
                                     throw cause
                                 } catch (cause: Exception) {
-                                    ResumeResult.DetailFailed
+                                    ResumeOutcome.from(ResumeResult.DetailFailed, record, sources)
                                 } finally {
                                     resumingKey = null
                                 }
-                                resumeFailureMessages[result]?.let { message ->
-                                    snackbarHostState.showSnackbar(message)
+                                // 收藏页历史续播只需失败提示文案；成功（messageRes 为 null）直接进入播放页
+                                outcome.messageRes?.let { messageRes ->
+                                    snackbarHostState.showSnackbar(context.getString(messageRes))
                                 }
                             }
                         }
