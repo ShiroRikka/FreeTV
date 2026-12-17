@@ -31,6 +31,7 @@ import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
+import com.github.shirorikka.freetv.ui.favorites.FavoritesController
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.screens.ConfigErrorGuidance
@@ -52,6 +53,7 @@ fun FreeTvNavHost(
     configController: ConfigController,
     sourceSettingsController: SourceSettingsController,
     searchController: SearchController,
+    favoritesController: FavoritesController,
     detailController: DetailController,
     playerController: PlayerController,
     castController: CastController,
@@ -125,6 +127,7 @@ fun FreeTvNavHost(
                 composable(TopLevelDestination.Search.route) {
                     SearchScreen(
                         controller = searchController,
+                        favoritesController = favoritesController,
                         onOpenMovie = { target ->
                             val entry = target.entry
                             candidatesByTarget[entry.source.api to entry.movie.vodId] =
@@ -137,7 +140,19 @@ fun FreeTvNavHost(
                     )
                 }
                 composable(TopLevelDestination.Favorites.route) {
-                    FavoritesScreen()
+                    FavoritesScreen(
+                        favoritesController = favoritesController,
+                        sources = configState.config?.sources.orEmpty(),
+                        onOpenFavorite = { source, favorite ->
+                            // 收藏进入详情仅主源：清掉同键可能残留的搜索候选并强制重新 open，
+                            // 避免复用上次从搜索进入时切到候选源的状态（issue #29）
+                            candidatesByTarget.remove(source.api to favorite.vodId)
+                            openedDetailKey = null
+                            navController.navigate(
+                                SecondaryDestination.detailRoute(source.api, favorite.vodId),
+                            )
+                        },
+                    )
                 }
                 composable(TopLevelDestination.Mine.route) {
                     MineScreen(
@@ -170,6 +185,7 @@ fun FreeTvNavHost(
                     val candidates = candidatesByTarget[sourceApi to vodId].orEmpty()
                     DetailScreen(
                         controller = detailController,
+                        favoritesController = favoritesController,
                         onPlayEpisode = { lines, lineIndex, episodeIndex ->
                             detailController.selectEpisode(episodeIndex)
                             playerController.start(lines, lineIndex, episodeIndex)

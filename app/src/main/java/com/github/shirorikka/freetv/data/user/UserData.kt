@@ -27,6 +27,9 @@ import kotlinx.serialization.Serializable
  * @param autoNextEpisode 播放器“自动下一集”开关（issue #33），默认开启：
  *   一集播完后自动切到当前线路的下一集；关闭时播完只展示结束状态（重播/返回）。
  *   默认值不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
+ * @param favorites 收藏列表（issue #29）：唯一键为 `(sourceApi, vodId)`，同片多源各自独立；
+ *   按 `savedAtMillis` 倒序（同时间保持存储顺序）。默认空列表不写入 JSON
+ *   （保持与旧版本存储格式兼容）；读取后由 [sanitized] 过滤缺少键的条目、按唯一键去重并排序。
  */
 @Serializable
 data class UserData(
@@ -46,6 +49,10 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val autoNextEpisode: Boolean = DEFAULT_AUTO_NEXT_EPISODE,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @Serializable(with = FavoritesSerializer::class)
+    val favorites: List<Favorite> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -54,12 +61,32 @@ data class UserData(
     val normalizedPlayerSpeed: Float
         get() = normalizePlayerSpeed(playerSpeed)
 
-    /** 去除非法字段值后的快照；写入存储前与从存储读出后都调用。 */
-    fun sanitized(): UserData = copy(
-        playerSpeed = normalizedPlayerSpeed,
-        enabledBySourceApi = enabledBySourceApi.filterKeys { it.isNotBlank() },
-        sourceOrder = sourceOrder.filter { it.isNotBlank() }.distinct(),
-    )
+    /**
+     * 去除非法字段值后的快照；写入存储前与从存储读出后都调用。
+     * 收藏列表过滤缺少键的条目、按唯一键去重（保留后出现的条目）并按保存时间倒序（稳定排序）。
+     * 播放源偏好过滤空白 api，顺序去重并丢弃空白项。
+     */
+    fun sanitized(): UserData {
+        val cleanSpeed = normalizedPlayerSpeed
+        val cleanFavorites = sanitizeFavorites(favorites)
+        val cleanEnabled = enabledBySourceApi.filterKeys { it.isNotBlank() }
+        val cleanOrder = sourceOrder.filter { it.isNotBlank() }.distinct()
+        return if (
+            playerSpeed == cleanSpeed &&
+            cleanFavorites === favorites &&
+            cleanEnabled == enabledBySourceApi &&
+            cleanOrder == sourceOrder
+        ) {
+            this
+        } else {
+            copy(
+                playerSpeed = cleanSpeed,
+                enabledBySourceApi = cleanEnabled,
+                sourceOrder = cleanOrder,
+                favorites = cleanFavorites,
+            )
+        }
+    }
 
     companion object {
         const val DEFAULT_PLAYER_SPEED = 1.0f
@@ -78,4 +105,19 @@ data class UserData(
         fun normalizePlayerSpeed(speed: Float): Float =
             if (speed in PLAYER_SPEED_OPTIONS) speed else DEFAULT_PLAYER_SPEED
     }
+}
+
+/**
+ * 收藏规范化：过滤缺少源 api 或影片 id 的损坏条目；同键去重（后出现的条目覆盖先出现的）；
+ * 按保存时间倒序（稳定排序，同时间保持原顺序）。已经是规范形态时返回原列表实例。
+ */
+private fun sanitizeFavorites(favorites: List<Favorite>): List<Favorite> {
+    val deduped = LinkedHashMap<FavoriteKey, Favorite>(favorites.size)
+    favorites.forEach { favorite ->
+        if (favorite.sourceApi.isNotBlank() && favorite.vodId.isNotBlank()) {
+            deduped[favorite.key] = favorite
+        }
+    }
+    val cleaned = deduped.values.sortedByDescending { it.savedAtMillis }
+    return if (cleaned == favorites) favorites else cleaned
 }

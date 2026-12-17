@@ -20,6 +20,7 @@ import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
+import com.github.shirorikka.freetv.ui.favorites.FavoritesController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
@@ -70,6 +71,10 @@ class MainActivity : ComponentActivity() {
         sourceSettingsController.start()
         searchController.start()
 
+        // 收藏（issue #29）：搜索卡片、详情页与收藏 Tab 共享同一控制器，切换收藏实时同步
+        val favoritesController = FavoritesController(userDataStore = userDataStore)
+        favoritesController.start()
+
         val detailController = DetailController(DetailRepository(sourceApi))
         // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
         val castApi = UpnpDlnaCastApi(this)
@@ -103,6 +108,7 @@ class MainActivity : ComponentActivity() {
                     configController = configController,
                     sourceSettingsController = sourceSettingsController,
                     searchController = searchController,
+                    favoritesController = favoritesController,
                     detailController = detailController,
                     playerController = playerController,
                     castController = castController,

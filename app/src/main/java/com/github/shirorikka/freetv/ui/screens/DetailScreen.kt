@@ -60,12 +60,15 @@ import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.MovieDetail
 import com.github.shirorikka.freetv.data.detail.PlayLine
+import com.github.shirorikka.freetv.ui.components.FavoriteToggleButton
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.detail.DetailSourceOption
 import com.github.shirorikka.freetv.ui.detail.DetailUiState
 import com.github.shirorikka.freetv.ui.detail.EpisodeRange
 import com.github.shirorikka.freetv.ui.detail.detailMetadata
 import com.github.shirorikka.freetv.ui.detail.episodeRanges
+import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.favorites.favoriteForDetail
 
 /** Hero 区域高度：背景封面 + 前景海报/标题/元信息。 */
 private val HERO_HEIGHT = 340.dp
@@ -85,6 +88,10 @@ private const val SYNOPSIS_COLLAPSED_LINES = 3
  * 按每 50 集分段的选集网格（见 GLOSSARY.md「播放源」「线路」「集」「影片详情」）。
  *
  * - 顶部返回按钮调用 [onBack]；
+ * - 详情加载成功后顶部栏提供收藏/取消收藏按钮（issue #29）：键为当前选中源的
+ *   api + vodId，切换播放源后收藏状态随之切换到该源；状态来自共享的
+ *   [FavoritesController]，与搜索卡片、收藏 Tab 实时同步；未加载出详情（加载中/
+ *   失败/空）时不显示收藏按钮；
  * - 点选任意一集回调 [onPlayEpisode]（携带全部线路与选中下标）进入播放；
  * - 有候选源时展示播放源列表，当前源高亮；点选其他源由控制器重新拉取并切换，
  *   切换失败时仅当前源报错，源列表仍可见以便重试或切回已加载源；
@@ -94,13 +101,20 @@ private const val SYNOPSIS_COLLAPSED_LINES = 3
 @Composable
 fun DetailScreen(
     controller: DetailController,
+    favoritesController: FavoritesController,
     onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
     onRetry: () -> Unit,
     onBack: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
+    val favorites by favoritesController.favorites.collectAsState()
     val detail = state.detail
     val title = detail?.title ?: stringResource(R.string.nav_detail)
+    val selectedSource = state.selectedSource
+    val selectedVodId = state.selectedVodId
+    // 收藏键跟随当前选中源：切换播放源后显示该源自己的收藏状态（同片多源各自独立）
+    val isFavorite = selectedSource != null && selectedVodId != null &&
+        favorites.any { it.sourceApi == selectedSource.api && it.vodId == selectedVodId }
 
     when {
         state.error -> DetailStateLayout(
@@ -111,14 +125,23 @@ fun DetailScreen(
             ErrorHint(onRetry = onRetry)
         }
 
-        detail != null -> DetailContent(
-            detail = detail,
-            state = state,
-            onSelectLine = controller::selectLine,
-            onSelectSource = controller::selectSource,
-            onPlayEpisode = onPlayEpisode,
-            onBack = onBack,
-        )
+        detail != null -> {
+            val favorite = if (selectedSource != null && selectedVodId != null) {
+                favoriteForDetail(selectedSource, selectedVodId, detail)
+            } else {
+                null
+            }
+            DetailContent(
+                detail = detail,
+                state = state,
+                isFavorite = isFavorite,
+                onToggleFavorite = favorite?.let { draft -> { favoritesController.toggleFavorite(draft) } },
+                onSelectLine = controller::selectLine,
+                onSelectSource = controller::selectSource,
+                onPlayEpisode = onPlayEpisode,
+                onBack = onBack,
+            )
+        }
 
         state.loading -> DetailStateLayout(
             title = title,
@@ -142,6 +165,8 @@ fun DetailScreen(
 private fun DetailContent(
     detail: MovieDetail,
     state: DetailUiState,
+    isFavorite: Boolean,
+    onToggleFavorite: (() -> Unit)?,
     onSelectLine: (Int) -> Unit,
     onSelectSource: (DetailSourceOption) -> Unit,
     onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
@@ -165,7 +190,12 @@ private fun DetailContent(
             .background(MaterialTheme.colorScheme.background),
     ) {
         item(key = "hero") {
-            DetailHero(detail = detail, onBack = onBack)
+            DetailHero(
+                detail = detail,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite,
+                onBack = onBack,
+            )
         }
 
         if (state.canSwitchSource) {
@@ -228,6 +258,8 @@ private fun DetailContent(
 @Composable
 private fun DetailHero(
     detail: MovieDetail,
+    isFavorite: Boolean,
+    onToggleFavorite: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
     Box(
@@ -253,6 +285,8 @@ private fun DetailHero(
                 title = detail.title,
                 onBack = onBack,
                 tint = Color.White,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite,
             )
             Spacer(Modifier.weight(1f))
             Row(
@@ -374,18 +408,23 @@ private fun MetaChip(text: String) {
     }
 }
 
-/** 顶部栏：返回按钮 + 单行标题；[tint] 使 Hero 上为白色、普通页面上为主题前景色。 */
+/**
+ * 顶部栏：返回按钮 + 单行标题 +（详情已加载时）收藏切换按钮；
+ * [tint] 使 Hero 上为白色、普通页面上为主题前景色。
+ */
 @Composable
 private fun DetailTopBar(
     title: String,
     onBack: () -> Unit,
     tint: Color = MaterialTheme.colorScheme.onBackground,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
-            .padding(start = 4.dp, end = 16.dp),
+            .padding(start = 4.dp, end = if (onToggleFavorite != null) 8.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
@@ -405,6 +444,13 @@ private fun DetailTopBar(
                 .weight(1f)
                 .padding(start = 4.dp),
         )
+        if (onToggleFavorite != null) {
+            FavoriteToggleButton(
+                isFavorite = isFavorite,
+                onToggle = onToggleFavorite,
+                inactiveTint = tint,
+            )
+        }
     }
 }
 
