@@ -21,7 +21,9 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.history.PlayHistoryController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
+import com.github.shirorikka.freetv.ui.player.PlaybackResumeController
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.settings.CoilImageCacheCleaner
@@ -75,7 +77,14 @@ class MainActivity : ComponentActivity() {
         val favoritesController = FavoritesController(userDataStore = userDataStore)
         favoritesController.start()
 
-        val detailController = DetailController(DetailRepository(sourceApi))
+        // 播放历史（issue #36）：读取播放器写入的播放记录，收藏页历史分段展示/删除/清空
+        val playHistoryController = PlayHistoryController(userDataStore = userDataStore)
+        playHistoryController.start()
+
+        val detailRepository = DetailRepository(sourceApi)
+        val detailController = DetailController(detailRepository)
+        // 历史点击续播（issue #36）：按记录重新拉取详情校验线路/集后启动播放（issue #37 复用）
+        val playbackResumeController = PlaybackResumeController(detailRepository::fetchDetail)
         // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
         val castApi = UpnpDlnaCastApi(this)
         this.castApi = castApi
@@ -109,6 +118,8 @@ class MainActivity : ComponentActivity() {
                     sourceSettingsController = sourceSettingsController,
                     searchController = searchController,
                     favoritesController = favoritesController,
+                    playHistoryController = playHistoryController,
+                    playbackResumeController = playbackResumeController,
                     detailController = detailController,
                     playerController = playerController,
                     castController = castController,

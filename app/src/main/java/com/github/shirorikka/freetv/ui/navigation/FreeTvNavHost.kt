@@ -32,7 +32,9 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.history.PlayHistoryController
 import com.github.shirorikka.freetv.ui.player.PlaybackMovieInfo
+import com.github.shirorikka.freetv.ui.player.PlaybackResumeController
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchConfigStatus
 import com.github.shirorikka.freetv.ui.search.SearchController
@@ -58,6 +60,8 @@ fun FreeTvNavHost(
     sourceSettingsController: SourceSettingsController,
     searchController: SearchController,
     favoritesController: FavoritesController,
+    playHistoryController: PlayHistoryController,
+    playbackResumeController: PlaybackResumeController,
     detailController: DetailController,
     playerController: PlayerController,
     castController: CastController,
@@ -164,6 +168,7 @@ fun FreeTvNavHost(
                 composable(TopLevelDestination.Favorites.route) {
                     FavoritesScreen(
                         favoritesController = favoritesController,
+                        playHistoryController = playHistoryController,
                         sources = configState.config?.sources.orEmpty(),
                         onOpenFavorite = { source, favorite ->
                             // 收藏进入详情仅主源：清掉同键可能残留的搜索候选并强制重新 open，
@@ -173,6 +178,24 @@ fun FreeTvNavHost(
                             navController.navigate(
                                 SecondaryDestination.detailRoute(source.api, favorite.vodId),
                             )
+                        },
+                        onResumeRecord = { record ->
+                            // 历史续播（issue #36）：按点击时的最新配置源与启用状态校验记录，
+                            // 成功则以记录的线路/集与影片元信息启动播放并进入播放页（续播位置由
+                            // PlayerController 按记录恢复）；失败返回对应结果由收藏页温和提示
+                            val currentSources = configController.state.value.config?.sources.orEmpty()
+                            val enabledApis = sourceSettingsController
+                                .settingsFor(currentSources)
+                                .enabledSources
+                                .mapTo(HashSet()) { it.api }
+                            playbackResumeController.resume(
+                                record = record,
+                                sources = currentSources,
+                                enabledSourceApis = enabledApis,
+                            ) { lines, lineIndex, episodeIndex, movie ->
+                                playerController.start(lines, lineIndex, episodeIndex, movie)
+                                navController.navigate(SecondaryDestination.Player)
+                            }
                         },
                     )
                 }
