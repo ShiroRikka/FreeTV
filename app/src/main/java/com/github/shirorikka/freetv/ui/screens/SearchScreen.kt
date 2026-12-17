@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,9 +25,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +65,8 @@ import com.github.shirorikka.freetv.data.search.AggregatedMovie
 import com.github.shirorikka.freetv.data.search.MovieOpenTarget
 import com.github.shirorikka.freetv.data.search.SourceFailureReason
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
+import com.github.shirorikka.freetv.data.user.SearchHistoryEntry
+import com.github.shirorikka.freetv.ui.search.SearchConfigStatus
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
 
@@ -73,15 +83,30 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
  * 在状态区汇总为“失败 N”，展开后列出失败源名称、原因类别与单源重试入口；
  * 全部源无结果/全部源失败/部分源失败时均有明确提示。封面缺失或加载失败
  * 显示占位图；点击卡片回调 [onOpenMovie] 进入详情页（附带同片其他源候选）。
+ *
+ * 搜索首屏（尚未发起搜索，issue #28）：搜索框下方展示搜索状态引导与“最近搜索”。
+ * - 有效搜索发起时由控制器写入搜索历史（规整去重、重复搜索置顶、最多 20 条）；
+ *   最近搜索 chips 点击即用该关键词发起搜索，每条可单独移除，也可一键清空；
+ *   无历史时不展示空 chips 区；继续观看区由后续票加入。
+ * - 无可用播放源时给出明确引导：配置加载中显示进度；未配置/全部禁用可前往“我的”配置；
+ *   配置加载失败可重试或前往“我的”检查配置。此时搜索入口禁用，避免空源搜索。
+ *
+ * @param configStatus 当前播放源配置状态（由导航层根据配置与已启用源计算）。
+ * @param onOpenMine 前往“我的”Tab（配置/启用播放源）。
+ * @param onRetryConfig 重新加载播放源配置（仅配置加载失败时提供）。
  */
 @Composable
 fun SearchScreen(
     controller: SearchController,
     onOpenMovie: (MovieOpenTarget) -> Unit,
+    configStatus: SearchConfigStatus = SearchConfigStatus.Ready,
+    onOpenMine: () -> Unit = {},
+    onRetryConfig: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     var keywordText by rememberSaveable { mutableStateOf("") }
     var failuresExpanded by rememberSaveable { mutableStateOf(false) }
+    val canSearch = configStatus == SearchConfigStatus.Ready
 
     // 新搜索开始时收起失败面板；结果返回后若仍有失败源可再次展开
     LaunchedEffect(state.searching) {
@@ -107,14 +132,14 @@ fun SearchScreen(
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
-                onSearch = { controller.search(keywordText) },
+                onSearch = { if (canSearch) controller.search(keywordText) },
             ),
             modifier = Modifier.fillMaxWidth(),
         )
 
         Button(
             onClick = { controller.search(keywordText) },
-            enabled = keywordText.isNotBlank() && !state.searching,
+            enabled = keywordText.isNotBlank() && !state.searching && canSearch,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.search_action))
@@ -125,14 +150,252 @@ fun SearchScreen(
             onEnabledChange = controller::setExactMatchEnabled,
         )
 
-        SearchBody(
-            state = state,
-            failuresExpanded = failuresExpanded,
-            onToggleFailures = { failuresExpanded = !failuresExpanded },
-            onRetrySource = controller::retrySource,
-            onSelectSource = controller::setSourceFilter,
-            onOpenMovie = onOpenMovie,
+        if (state.aggregate == null) {
+            SearchHome(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                configStatus = configStatus,
+                history = state.searchHistory,
+                canSearch = canSearch,
+                onSearchRecent = { keyword ->
+                    if (canSearch) {
+                        keywordText = keyword
+                        controller.search(keyword)
+                    }
+                },
+                onRemoveRecent = controller::removeSearchHistory,
+                onClearHistory = controller::clearSearchHistory,
+                onOpenMine = onOpenMine,
+                onRetryConfig = onRetryConfig,
+            )
+        } else {
+            SearchBody(
+                state = state,
+                failuresExpanded = failuresExpanded,
+                onToggleFailures = { failuresExpanded = !failuresExpanded },
+                onRetrySource = controller::retrySource,
+                onSelectSource = controller::setSourceFilter,
+                onOpenMovie = onOpenMovie,
+            )
+        }
+    }
+}
+
+/**
+ * 搜索首屏内容（issue #28）：播放源配置状态引导 + 最近搜索 chips（无历史时不渲染该区）。
+ * 继续观看区由后续票在此之后加入。
+ */
+@Composable
+private fun SearchHome(
+    modifier: Modifier = Modifier,
+    configStatus: SearchConfigStatus,
+    history: List<SearchHistoryEntry>,
+    canSearch: Boolean,
+    onSearchRecent: (String) -> Unit,
+    onRemoveRecent: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onOpenMine: () -> Unit,
+    onRetryConfig: () -> Unit,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        SearchConfigGuidance(
+            status = configStatus,
+            onOpenMine = onOpenMine,
+            onRetryConfig = onRetryConfig,
         )
+        if (history.isNotEmpty()) {
+            RecentSearchesSection(
+                history = history,
+                enabled = canSearch,
+                onSearch = onSearchRecent,
+                onRemove = onRemoveRecent,
+                onClear = onClearHistory,
+            )
+        } else if (configStatus == SearchConfigStatus.Ready) {
+            Text(
+                text = stringResource(R.string.search_home_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 播放源配置状态引导：加载中显示进度；未配置/全部禁用引导前往“我的”；
+ * 加载失败提供重试与前往“我的”入口。配置就绪时不渲染任何内容。
+ */
+@Composable
+private fun SearchConfigGuidance(
+    status: SearchConfigStatus,
+    onOpenMine: () -> Unit,
+    onRetryConfig: () -> Unit,
+) {
+    when (status) {
+        SearchConfigStatus.Ready -> Unit
+
+        SearchConfigStatus.Loading -> Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = stringResource(R.string.config_loading),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        SearchConfigStatus.NoSources, SearchConfigStatus.Error -> {
+            val isError = status == SearchConfigStatus.Error
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (isError) R.string.search_config_error_title
+                            else R.string.search_config_missing_title,
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (isError) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isError) R.string.search_config_error_hint
+                            else R.string.search_config_missing_hint,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (isError) {
+                            Button(onClick = onRetryConfig) {
+                                Text(stringResource(R.string.search_config_retry))
+                            }
+                            TextButton(onClick = onOpenMine) {
+                                Text(stringResource(R.string.search_config_open_mine))
+                            }
+                        } else {
+                            Button(onClick = onOpenMine) {
+                                Text(stringResource(R.string.search_config_open_mine))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * “最近搜索”区：标题 + “清空”按钮，下方流式排列历史 chips。
+ * 每个 chip 的关键词区域点击发起搜索，右侧独立关闭按钮移除该条（两个独立点击目标）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecentSearchesSection(
+    history: List<SearchHistoryEntry>,
+    enabled: Boolean,
+    onSearch: (String) -> Unit,
+    onRemove: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.search_recent_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClear) {
+                Text(stringResource(R.string.search_recent_clear))
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            history.forEach { entry ->
+                RecentSearchChip(
+                    keyword = entry.keyword,
+                    enabled = enabled,
+                    onClick = { onSearch(entry.keyword) },
+                    onRemove = { onRemove(entry.keyword) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentSearchChip(
+    keyword: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = keyword,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 200.dp)
+                    .clickable(enabled = enabled, onClick = onClick)
+                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.search_recent_remove, keyword),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 

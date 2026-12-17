@@ -88,7 +88,7 @@ class SharedPrefsUserDataStoreTest : UserDataStoreContractTest() {
         prefs = FakeSharedPreferences(
             mapOf(
                 SharedPrefsUserDataStore.KEY_USER_DATA to
-                    """{"themeMode":"Dark","favorites":["vod-1"],"searchHistory":["三体"]}""",
+                    """{"themeMode":"Dark","favorites":["vod-1"],"watchHistory":[{"vodId":"1","episode":2}]}""",
             ),
         )
         assertEquals(ThemeMode.Dark, SharedPrefsUserDataStore(prefs).read().themeMode)

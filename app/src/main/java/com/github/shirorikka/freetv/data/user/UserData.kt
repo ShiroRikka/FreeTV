@@ -27,6 +27,8 @@ import kotlinx.serialization.Serializable
  * @param autoNextEpisode 播放器“自动下一集”开关（issue #33），默认开启：
  *   一集播完后自动切到当前线路的下一集；关闭时播完只展示结束状态（重播/返回）。
  *   默认值不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
+ * @param searchHistory 搜索历史（issue #28），最新搜索在前，最多 20 条；
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
  */
 @Serializable
 data class UserData(
@@ -46,6 +48,9 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val autoNextEpisode: Boolean = DEFAULT_AUTO_NEXT_EPISODE,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val searchHistory: List<SearchHistoryEntry> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -59,6 +64,7 @@ data class UserData(
         playerSpeed = normalizedPlayerSpeed,
         enabledBySourceApi = enabledBySourceApi.filterKeys { it.isNotBlank() },
         sourceOrder = sourceOrder.filter { it.isNotBlank() }.distinct(),
+        searchHistory = sanitizeSearchHistory(searchHistory),
     )
 
     companion object {

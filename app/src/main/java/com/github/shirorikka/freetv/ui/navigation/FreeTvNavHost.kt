@@ -32,7 +32,9 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.player.PlayerController
+import com.github.shirorikka.freetv.ui.search.SearchConfigStatus
 import com.github.shirorikka.freetv.ui.search.SearchController
+import com.github.shirorikka.freetv.ui.search.resolveSearchConfigStatus
 import com.github.shirorikka.freetv.ui.screens.ConfigErrorGuidance
 import com.github.shirorikka.freetv.ui.screens.DetailScreen
 import com.github.shirorikka.freetv.ui.screens.FavoritesScreen
@@ -45,7 +47,8 @@ import com.github.shirorikka.freetv.ui.settings.SettingsController
 /**
  * 应用导航骨架：一级 Tab（搜索/收藏/我的）共用底栏；
  * 详情与播放为全屏二级页，不显示底栏。冷启动时触发播放源配置加载；
- * 加载失败且无缓存时，在播放源区块之外的页面顶部显示错误引导与重试入口。
+ * 加载失败且无缓存时，在播放源区块之外的页面顶部显示错误引导与重试入口
+ * （搜索首屏自身有配置引导与前往“我的”入口，避免重复展示横幅）。
  */
 @Composable
 fun FreeTvNavHost(
@@ -65,6 +68,14 @@ fun FreeTvNavHost(
         TopLevelDestination.entries.any { it.route == destination.route }
     } == true
     val configState by configController.state.collectAsState()
+    val sourceSettingsState by sourceSettingsController.state.collectAsState()
+    val searchState by searchController.state.collectAsState()
+    // 已启用的播放源数量（issue #28）：以 settingsState 作为偏好变化的失效信号，
+    // 按当前配置快照计算，避免配置刚刷新时的短暂空列表。
+    val enabledSourceCount = remember(configState.config, sourceSettingsState) {
+        sourceSettingsController.settingsFor(configState.config?.sources.orEmpty()).enabledCount
+    }
+    val searchConfigStatus = resolveSearchConfigStatus(configState, enabledSourceCount)
     // 聚合搜索卡片 → 详情的同片其他源候选交接（issue #22，#26 据此提供详情内切换源）：
     // 键为（播放源 api, vodId），仅内存保存；进程重建或从收藏等入口进入时无候选，仅主源可用。
     val candidatesByTarget = remember {
@@ -73,6 +84,16 @@ fun FreeTvNavHost(
     // 最近一次交给详情控制器的打开目标（播放源 api + vodId）：从播放页返回详情时保留
     // 当前选中的源与选集位置，不重复 open；从搜索卡片重新进入时清空以确保重新加载。
     var openedDetailKey by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    fun navigateToTopLevel(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     LaunchedEffect(configController) {
         configController.start()
@@ -87,15 +108,7 @@ fun FreeTvNavHost(
                             ?.any { it.route == destination.route } == true
                         NavigationBarItem(
                             selected = selected,
-                            onClick = {
-                                navController.navigate(destination.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTopLevel(destination.route) },
                             icon = { Icon(destination.icon, contentDescription = null) },
                             label = { Text(stringResource(destination.labelRes)) },
                         )
@@ -109,9 +122,14 @@ fun FreeTvNavHost(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // “我的 > 播放源”自身已展示错误引导与重试，横幅避免重复
+            // “我的 > 播放源”与搜索首屏各自已展示错误引导与重试，横幅避免重复
+            val searchHomeShowsOwnErrorGuidance =
+                currentDestination?.route == TopLevelDestination.Search.route &&
+                    searchState.aggregate == null &&
+                    searchConfigStatus == SearchConfigStatus.Error
             if (configState.error != null && !configState.loading &&
-                currentDestination?.route != TopLevelDestination.Mine.route
+                currentDestination?.route != TopLevelDestination.Mine.route &&
+                !searchHomeShowsOwnErrorGuidance
             ) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     ConfigErrorGuidance(onRetry = configController::refresh)
@@ -134,6 +152,9 @@ fun FreeTvNavHost(
                                 SecondaryDestination.detailRoute(entry.source.api, entry.movie.vodId),
                             )
                         },
+                        configStatus = searchConfigStatus,
+                        onOpenMine = { navigateToTopLevel(TopLevelDestination.Mine.route) },
+                        onRetryConfig = configController::refresh,
                     )
                 }
                 composable(TopLevelDestination.Favorites.route) {

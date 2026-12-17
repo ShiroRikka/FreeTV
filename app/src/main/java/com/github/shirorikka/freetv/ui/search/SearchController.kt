@@ -8,8 +8,12 @@ import com.github.shirorikka.freetv.data.search.SearchRelevance
 import com.github.shirorikka.freetv.data.search.SearchRepository
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.data.user.InMemoryUserDataStore
+import com.github.shirorikka.freetv.data.user.SearchHistoryEntry
 import com.github.shirorikka.freetv.data.user.UserData
 import com.github.shirorikka.freetv.data.user.UserDataStore
+import com.github.shirorikka.freetv.data.user.recordSearch
+import com.github.shirorikka.freetv.data.user.removeSearchKeyword
+import com.github.shirorikka.freetv.data.user.sanitizeSearchHistory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +47,11 @@ data class SearchUiState(
     val exactMatchEnabled: Boolean = UserData.DEFAULT_EXACT_MATCH_ENABLED,
     /** 本次搜索用于“近 N 年”加分的基准年份。 */
     val currentYear: Int = Year.now().value,
+    /**
+     * 搜索历史（issue #28）：最新的有效搜索排在最前，按规整关键词去重，最多 20 条。
+     * 首页“最近搜索”chips 的数据源；空列表时首页不展示该区域。
+     */
+    val searchHistory: List<SearchHistoryEntry> = emptyList(),
 ) {
     /** 当前失败源（"失败 N"汇总与展开面板的数据源）。 */
     val failedSources: List<SourceSearchResult>
@@ -80,9 +89,10 @@ data class SearchUiState(
  * 从已加载的播放源配置实时读取。
  *
  * @param scope 控制器与应用同生命周期（进程级），无需取消；测试可注入确定性的调度器。
- * @param userDataStore 精确匹配开关的持久化存储（默认内存实现，仅测试/预览用）；
+ * @param userDataStore 精确匹配开关与搜索历史的持久化存储（默认内存实现，仅测试/预览用）；
  *   生产由 MainActivity 注入全应用共享的 [UserDataStore]，并在启动时调用 [start]。
  * @param currentYearProvider 相关性评分“近 N 年”加分的基准年份，默认当前年份。
+ * @param nowMillisProvider 搜索历史时间戳来源，默认系统当前时间；测试可注入固定时钟。
  */
 class SearchController(
     private val repository: SearchRepository,
@@ -90,6 +100,7 @@ class SearchController(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val userDataStore: UserDataStore = InMemoryUserDataStore(),
     private val currentYearProvider: () -> Int = { Year.now().value },
+    private val nowMillisProvider: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
@@ -103,25 +114,36 @@ class SearchController(
 
     private var started = false
     private var userChoseExactMatch = false
+    private var searchHistoryTouched = false
 
     /**
-     * 冷启动读取已保存的精确匹配开关；读取完成前按默认开启展示。
+     * 冷启动读取已保存的精确匹配开关与搜索历史；读取完成前按默认开启与空历史展示。
      * 重复调用无副作用；读取失败时保持默认。
+     * 读取期间用户已做的选择/历史变更优先，迟到的旧值不会覆盖。
      */
     fun start() {
         if (started) return
         started = true
         scope.launch {
             val stored = try {
-                userDataStore.read().exactMatchEnabled
+                userDataStore.read()
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
-                UserData.DEFAULT_EXACT_MATCH_ENABLED
+                UserData()
             }
-            // 读取期间用户已手动切换：迟到的旧值不能覆盖新选择
-            if (!userChoseExactMatch) {
-                _state.update { it.copy(exactMatchEnabled = stored) }
+            // 读取期间用户已手动切换/搜索：迟到的旧值不能覆盖新状态
+            val applyExactMatch = !userChoseExactMatch
+            val applyHistory = !searchHistoryTouched
+            if (applyExactMatch || applyHistory) {
+                _state.update { state ->
+                    var next = state
+                    if (applyExactMatch) next = next.copy(exactMatchEnabled = stored.exactMatchEnabled)
+                    if (applyHistory) {
+                        next = next.copy(searchHistory = sanitizeSearchHistory(stored.searchHistory))
+                    }
+                    next
+                }
             }
         }
     }
@@ -149,9 +171,27 @@ class SearchController(
     }
 
     /**
+     * 移除单条搜索历史（按规整关键词匹配，大小写/全半角/空白差异均可命中）并异步持久化。
+     * 立即从状态移除；持久化失败不恢复本次会话的移除。
+     */
+    fun removeSearchHistory(keyword: String) {
+        updateHistory { history -> removeSearchKeyword(history, keyword) }
+    }
+
+    /**
+     * 清空全部搜索历史并异步持久化；立即生效，重启后不恢复。
+     * 持久化失败不撤销本次会话的清空。
+     */
+    fun clearSearchHistory() {
+        updateHistory { emptyList() }
+    }
+
+    /**
      * 对当前配置的全部播放源并发搜索 [keyword]；重复搜索取消上一次。
      * 新搜索立即清空过滤与失败/重试状态，并展示"已返回 0/N 源"的进度快照；
      * 精确匹配开关沿用当前用户选择，关键词更新为新查询。
+     * 非空关键词即视为有效搜索：立即写入搜索历史（规整去重、重复搜索置顶、最多 20 条）
+     * 并异步持久化。
      */
     fun search(keyword: String) {
         val trimmed = keyword.trim()
@@ -162,6 +202,8 @@ class SearchController(
         retryJobs.values.forEach { it.cancel() }
         retryJobs.clear()
         val previous = _state.value
+        val updatedHistory = recordSearch(previous.searchHistory, trimmed, nowMillisProvider())
+        searchHistoryTouched = true
         _state.value = SearchUiState(
             searching = true,
             aggregate = SearchAggregate(
@@ -175,7 +217,9 @@ class SearchController(
             keyword = trimmed,
             exactMatchEnabled = previous.exactMatchEnabled,
             currentYear = currentYearProvider(),
+            searchHistory = updatedHistory,
         )
+        persistHistory()
         searchJob = scope.launch {
             val aggregate = repository.search(sources, trimmed)
             // 收集到最后一个快照；中间快照用于进度展示
@@ -245,6 +289,34 @@ class SearchController(
                 sourceFilter = filter,
                 retryingSources = state.retryingSources - source,
             )
+        }
+    }
+
+    /** 立即更新会话内搜索历史并持久化；用于移除单条与清空。 */
+    private fun updateHistory(transform: (List<SearchHistoryEntry>) -> List<SearchHistoryEntry>) {
+        searchHistoryTouched = true
+        _state.update { state ->
+            state.copy(searchHistory = sanitizeSearchHistory(transform(state.searchHistory)))
+        }
+        persistHistory()
+    }
+
+    /**
+     * 异步持久化搜索历史：按调用顺序串行执行，且总是写回当前最新历史，
+     * 避免较早的写入晚到覆盖后续搜索结果；写入失败不撤销本次会话的历史。
+     */
+    private fun persistHistory() {
+        scope.launch {
+            persistMutex.withLock {
+                val desired = _state.value.searchHistory
+                try {
+                    userDataStore.update { current -> current.copy(searchHistory = desired) }
+                } catch (cause: CancellationException) {
+                    throw cause
+                } catch (cause: Exception) {
+                    // 持久化失败不撤销本次会话的历史；下次启动回退到上次成功保存的值
+                }
+            }
         }
     }
 }
