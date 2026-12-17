@@ -32,7 +32,9 @@ class SearchRepositoryTest {
     private fun legacyUrl(api: String, encodedKeyword: String) = "$api?wd=$encodedKeyword"
 
     private fun searchResponse(vararg names: String): String {
-        val list = names.joinToString(",") { """{"vod_name":"$it","vod_pic":"https://pic.example/$it.jpg"}""" }
+        val list = names.joinToString(",") {
+            """{"vod_name":"$it","vod_pic":"https://pic.example/$it.jpg","vod_id":1,"vod_play_from":"m3u8","vod_play_url":"第01集${'$'}https://cdn.example/$it.m3u8"}"""
+        }
         return """{"code":1,"msg":"数据返回成功","page":1,"pagecount":1,"limit":20,"total":0,"list":[$list]}"""
     }
 
@@ -192,7 +194,7 @@ class SearchRepositoryTest {
 
     @Test
     fun dirtyFieldsAreSkippedButGoodEntriesSurvive() = runTest {
-        val dirty = """{"code":1,"list":[{"vod_name":"缺封面影片"},{"no_name":1},"字符串条目",{"vod_name":"  "},{"vod_name":"完整影片","vod_pic":"https://pic.example/x.jpg"}]}"""
+        val dirty = """{"code":1,"list":[{"vod_name":"缺封面影片","vod_play_url":"https://cdn.example/a.m3u8"},{"no_name":1},"字符串条目",{"vod_name":"  "},{"vod_name":"完整影片","vod_pic":"https://pic.example/x.jpg","vod_play_url":"https://cdn.example/b.m3u8"}]}"""
         val api = ScriptedSourceApi(
             responses = mapOf(primaryUrl(sourceA.api, "x") to dirty),
         )
@@ -203,7 +205,10 @@ class SearchRepositoryTest {
         val group = final.groups.single()
         assertFalse(group.failed)
         assertEquals(
-            listOf(SearchMovie("缺封面影片", null), SearchMovie("完整影片", "https://pic.example/x.jpg")),
+            listOf(
+                SearchMovie("缺封面影片", null, episodeCount = 1),
+                SearchMovie("完整影片", "https://pic.example/x.jpg", episodeCount = 1),
+            ),
             group.movies,
         )
     }

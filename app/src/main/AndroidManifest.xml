@@ -16,6 +16,7 @@
 
     <!-- 播放源配置里有 http 明文采集站，电视侧也常见只支持 http 拉流 -->
     <application
+        android:name=".FreeTvApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"

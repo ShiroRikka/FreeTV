@@ -46,6 +46,9 @@
     <string name="search_no_sources">没有可用播放源，请先在配置页加载播放源配置</string>
     <string name="search_all_failed">全部播放源查询失败，请稍后重试或检查网络</string>
     <string name="search_movie_no_detail">该条目缺少影片 ID，无法打开</string>
+    <string name="search_episode_count">%1$d 集</string>
+    <string name="search_poster_desc">%1$s 封面</string>
+    <string name="search_poster_placeholder_desc">暂无封面</string>
 
     <string name="detail_loading">正在加载影片详情…</string>
     <string name="detail_error_title">影片详情加载失败</string>
