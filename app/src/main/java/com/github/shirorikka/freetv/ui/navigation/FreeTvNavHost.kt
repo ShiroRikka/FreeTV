@@ -19,8 +19,14 @@ import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.NavType
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.search.SearchMovie
 import com.github.shirorikka.freetv.ui.config.ConfigController
+import com.github.shirorikka.freetv.ui.detail.DetailController
+import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.screens.ConfigErrorGuidance
 import com.github.shirorikka.freetv.ui.screens.ConfigScreen
@@ -33,7 +39,12 @@ import com.github.shirorikka.freetv.ui.screens.SearchScreen
  * 加载失败且无缓存时，在任意页面顶部显示错误引导与重试入口。
  */
 @Composable
-fun FreeTvNavHost(configController: ConfigController, searchController: SearchController) {
+fun FreeTvNavHost(
+    configController: ConfigController,
+    searchController: SearchController,
+    detailController: DetailController,
+    playerController: PlayerController,
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -52,7 +63,7 @@ fun FreeTvNavHost(configController: ConfigController, searchController: SearchCo
                     NavigationBarItem(
                         selected = selected,
                         onClick = {
-                            navController.navigate(destination.route) {
+                            navController.navigate(destination.topLevelRoute) {
                                 popUpTo(navController.graph.startDestinationId) {
                                     saveState = true
                                 }
@@ -85,9 +96,61 @@ fun FreeTvNavHost(configController: ConfigController, searchController: SearchCo
                 startDestination = TopLevelDestination.Search.route,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                composable(TopLevelDestination.Search.route) { SearchScreen(searchController) }
-                composable(TopLevelDestination.Detail.route) { DetailScreen() }
-                composable(TopLevelDestination.Player.route) { PlayerScreen() }
+                composable(TopLevelDestination.Search.route) {
+                    SearchScreen(
+                        controller = searchController,
+                        onOpenMovie = { source: PlaySource, movie: SearchMovie ->
+                            navController.navigate(
+                                TopLevelDestination.detailRoute(source.api, movie.vodId),
+                            )
+                        },
+                    )
+                }
+                composable(
+                    route = TopLevelDestination.Detail.route,
+                    arguments = listOf(
+                        navArgument(TopLevelDestination.ARG_SOURCE_API) {
+                            type = NavType.StringType
+                        },
+                        navArgument(TopLevelDestination.ARG_VOD_ID) {
+                            type = NavType.StringType
+                        },
+                    ),
+                ) { entry ->
+                    val sourceApi = TopLevelDestination.decode(
+                        entry.arguments?.getString(TopLevelDestination.ARG_SOURCE_API).orEmpty(),
+                    )
+                    val vodId = TopLevelDestination.decode(
+                        entry.arguments?.getString(TopLevelDestination.ARG_VOD_ID).orEmpty(),
+                    )
+                    val source = configController.state.value.config?.sources
+                        ?.firstOrNull { it.api == sourceApi }
+                    DetailScreen(
+                        controller = detailController,
+                        onPlayEpisode = { lines, lineIndex, episodeIndex ->
+                            detailController.selectEpisode(episodeIndex)
+                            playerController.start(lines, lineIndex, episodeIndex)
+                            navController.navigate(TopLevelDestination.Player.route)
+                        },
+                        onRetry = { source?.let { detailController.open(it, vodId) } },
+                    )
+                    LaunchedEffect(sourceApi, vodId, source) {
+                        if (source != null) detailController.open(source, vodId)
+                    }
+                }
+                composable(TopLevelDestination.DETAIL_LIST_ROUTE) {
+                    DetailScreen(
+                        controller = detailController,
+                        onPlayEpisode = { _, _, _ -> },
+                        onRetry = {},
+                    )
+                }
+                composable(TopLevelDestination.Player.route) {
+                    PlayerScreen(
+                        controller = playerController,
+                        onBack = { navController.popBackStack() },
+                    )
+                }
                 composable(TopLevelDestination.Config.route) { ConfigScreen(configController) }
             }
         }

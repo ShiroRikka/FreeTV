@@ -6,7 +6,12 @@ import com.github.shirorikka.freetv.data.config.PlaySource
 data class SearchMovie(
     val title: String,
     val posterUrl: String?,
-)
+    /** 采集站的影片 ID（CMS `vod_id`）；缺失时为空串，此时无法进入详情页。 */
+    val vodId: String = "",
+) {
+    /** 有 `vod_id` 才能拉取详情。 */
+    val hasDetail: Boolean get() = vodId.isNotBlank()
+}
 
 /** 单个播放源的搜索结果：成功时有影片列表；超时/失败/脏数据时 [failed] 为 true。 */
 data class SourceSearchResult(

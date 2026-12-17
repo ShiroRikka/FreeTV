@@ -119,7 +119,11 @@ class SearchRepository(
                 ?: return@mapNotNull null
             val poster = item["vod_pic"]?.jsonPrimitiveOrNullContent()
                 ?.takeIf { it.isNotBlank() }
-            SearchMovie(title = title, posterUrl = poster)
+            val vodId = item["vod_id"]?.jsonPrimitiveOrNullContent()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                .orEmpty()
+            SearchMovie(title = title, posterUrl = poster, vodId = vodId)
         }
     }
 

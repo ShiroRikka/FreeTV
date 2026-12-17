@@ -6,10 +6,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.github.shirorikka.freetv.data.config.SharedPrefsConfigStore
 import com.github.shirorikka.freetv.data.config.SourceConfigRepository
+import com.github.shirorikka.freetv.data.detail.DetailRepository
 import com.github.shirorikka.freetv.data.search.SearchRepository
 import com.github.shirorikka.freetv.data.source.OkHttpSourceApi
 import com.github.shirorikka.freetv.ui.config.ConfigController
+import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
+import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.theme.FreeTVTheme
 
@@ -34,9 +37,17 @@ class MainActivity : ComponentActivity() {
             },
         )
 
+        val detailController = DetailController(DetailRepository(sourceApi))
+        val playerController = PlayerController()
+
         setContent {
             FreeTVTheme {
-                FreeTvNavHost(configController, searchController)
+                FreeTvNavHost(
+                    configController = configController,
+                    searchController = searchController,
+                    detailController = detailController,
+                    playerController = playerController,
+                )
             }
         }
     }

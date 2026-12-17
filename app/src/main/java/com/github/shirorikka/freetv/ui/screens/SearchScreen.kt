@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.search.SearchMovie
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
@@ -39,10 +41,13 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
 /**
  * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按源分组展示，
  * 可按源过滤；搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源；
- * 全部源无结果时给出明确提示。
+ * 全部源无结果时给出明确提示。点击某部影片即回调 [onOpenMovie] 进入详情页。
  */
 @Composable
-fun SearchScreen(controller: SearchController) {
+fun SearchScreen(
+    controller: SearchController,
+    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
+) {
     val state by controller.state.collectAsState()
     var keywordText by rememberSaveable { mutableStateOf("") }
 
@@ -78,7 +83,11 @@ fun SearchScreen(controller: SearchController) {
             Text(stringResource(R.string.search_action))
         }
 
-        SearchBody(state, onSelectSource = controller::setSourceFilter)
+        SearchBody(
+            state = state,
+            onSelectSource = controller::setSourceFilter,
+            onOpenMovie = onOpenMovie,
+        )
     }
 }
 
@@ -86,6 +95,7 @@ fun SearchScreen(controller: SearchController) {
 private fun ColumnScope.SearchBody(
     state: SearchUiState,
     onSelectSource: (PlaySource?) -> Unit,
+    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
 ) {
     val aggregate = state.aggregate
     when {
@@ -129,7 +139,7 @@ private fun ColumnScope.SearchBody(
             } else {
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(visible) { group ->
-                        SourceResultGroup(group)
+                        SourceResultGroup(group, onOpenMovie)
                         HorizontalDivider()
                     }
                 }
@@ -167,7 +177,10 @@ private fun SourceFilterRow(
 }
 
 @Composable
-private fun SourceResultGroup(group: SourceSearchResult) {
+private fun SourceResultGroup(
+    group: SourceSearchResult,
+    onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -190,8 +203,23 @@ private fun SourceResultGroup(group: SourceSearchResult) {
             Text(
                 text = movie.title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (movie.hasDetail) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = movie.hasDetail) {
+                        onOpenMovie(group.source, movie)
+                    }
+                    .padding(vertical = 4.dp),
             )
+            if (!movie.hasDetail) {
+                // 无 vod_id 无法拉详情：明确告知而非静默无响应
+                Text(
+                    text = stringResource(R.string.search_movie_no_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
