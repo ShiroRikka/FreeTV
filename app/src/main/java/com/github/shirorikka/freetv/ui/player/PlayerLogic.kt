@@ -15,10 +15,13 @@ import com.github.shirorikka.freetv.data.user.UserData
  * @param allLinesFailed 全部线路都已失败——UI 显示明确失败提示，不再显示"重试并切换线路"。
  * @param isPlaying 播放器当前是否正在播放（控制层播放/暂停按钮依据）。
  * @param buffering 播放器是否正在缓冲（控制层显示加载指示）。
- * @param playbackEnded 播放器是否播放结束（后续自动下一集依据）。
+ * @param playbackEnded 播放器是否播放结束（结束态：UI 显示重播/返回，不自动循环）。
+ * @param endHandled 当前集的播放结束事件是否已处理过（去重：同一集重复的结束事件不再触发
+ *   自动下一集；新一集真正开始播放、重播或手动切集/换线后清除）。
  * @param durationMs 当前媒体总时长（毫秒）；未知时为 0。
  * @param positionMs 当前播放位置（毫秒），范围收敛到 0..durationMs。
  * @param speed 当前播放倍速，只会是 [UserData.PLAYER_SPEED_OPTIONS] 中的值。
+ * @param autoNextEpisode “自动下一集”开关（来自用户偏好，默认开启）。
  * @param locked 控制层是否锁定：锁定时只保留解锁与必要返回。
  * @param controlsVisible 自定义控制层当前是否可见；锁定时固定为 true 以保证解锁入口可见。
  * @param panelVisible 选集/换源底部面板是否展开；展开时控制层保持可见、自动隐藏计时暂停。
@@ -33,9 +36,11 @@ data class PlayerUiState(
     val isPlaying: Boolean = false,
     val buffering: Boolean = false,
     val playbackEnded: Boolean = false,
+    val endHandled: Boolean = false,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val speed: Float = UserData.DEFAULT_PLAYER_SPEED,
+    val autoNextEpisode: Boolean = UserData.DEFAULT_AUTO_NEXT_EPISODE,
     val locked: Boolean = false,
     val controlsVisible: Boolean = true,
     val panelVisible: Boolean = false,
@@ -48,6 +53,16 @@ data class PlayerUiState(
     val currentLineName: String? get() = currentLine?.name
 
     val canPlay: Boolean get() = currentEpisode != null
+
+    /** 当前线路在当前集之后还有下一集（自动下一集可切）。 */
+    val hasNextEpisode: Boolean
+        get() = currentLine?.let { line ->
+            val index = episodeIndex ?: return@let false
+            index in 0 until line.episodes.lastIndex
+        } ?: false
+
+    /** 当前集是当前线路的最后一集（播完不循环，只展示结束态）。 */
+    val isLastEpisode: Boolean get() = currentEpisode != null && !hasNextEpisode
 
     companion object {
         /** 从详情页线路列表进入播放：默认从第 0 条线路的第 0 集开始。 */
@@ -67,8 +82,26 @@ data class PlayerUiState(
 }
 
 /**
+ * 播放结束（STATE_ENDED）的纯状态机结果（issue #33）：
+ * 控制器据此决定是否换集重新加载，UI 据此决定是否展示结束覆盖层。
+ */
+sealed interface PlaybackEndOutcome {
+    /** 事件处理后的播放页状态（[Ignore] 时与输入相同）。 */
+    val state: PlayerUiState
+
+    /** 自动切到当前线路的下一集并播放（已完成状态推进，控制器负责重新加载媒体）。 */
+    data class AutoAdvance(override val state: PlayerUiState) : PlaybackEndOutcome
+
+    /** 不自动切换：进入结束态，等待用户重播或返回。 */
+    data class ShowEnded(override val state: PlayerUiState) : PlaybackEndOutcome
+
+    /** 忽略：重复的结束事件，或错误态下的干扰事件。 */
+    data class Ignore(override val state: PlayerUiState) : PlaybackEndOutcome
+}
+
+/**
  * 播放状态机：把"播放失败"与"重试并切换线路"两个用户可见事件翻译成状态变化，
- * 以及控制层所需的纯状态变换（倍速、锁定、控制层显隐、进度收敛）。
+ * 以及控制层所需的纯状态变换（倍速、锁定、控制层显隐、进度收敛、播放结束与自动下一集）。
  *
  * 纯函数，无 Android 依赖——播放器（ExoPlayer）只负责提供事件与执行命令，
  * 状态如何变化统一在这里定义，可在 JVM 上测试。
@@ -124,6 +157,8 @@ object PlayerLogic {
             allLinesFailed = true,
             isPlaying = false,
             buffering = false,
+            playbackEnded = false,
+            endHandled = false,
             panelVisible = false,
         )
         return state.copy(
@@ -135,13 +170,14 @@ object PlayerLogic {
             isPlaying = false,
             buffering = false,
             playbackEnded = false,
+            endHandled = false,
             durationMs = 0L,
             positionMs = 0L,
             panelVisible = false,
         )
     }
 
-    /** 用户手动点选某集：仅换集，同时清除错误态（重新尝试）。 */
+    /** 用户手动点选某集：仅换集，同时清除错误态（重新尝试）与结束态。 */
     fun selectEpisode(state: PlayerUiState, episodeIndex: Int): PlayerUiState {
         val line = state.currentLine ?: return state
         if (line.episodeAt(episodeIndex) == null) return state
@@ -152,12 +188,13 @@ object PlayerLogic {
             isPlaying = false,
             buffering = false,
             playbackEnded = false,
+            endHandled = false,
             durationMs = 0L,
             positionMs = 0L,
         )
     }
 
-    /** 用户手动点选某条线路：切到该线路，集名相同的集保持选中；清除错误态。 */
+    /** 用户手动点选某条线路：切到该线路，集名相同的集保持选中；清除错误态与结束态。 */
     fun selectLine(state: PlayerUiState, lineIndex: Int): PlayerUiState {
         val line = state.lines.getOrNull(lineIndex) ?: return state
         return state.copy(
@@ -168,6 +205,7 @@ object PlayerLogic {
             isPlaying = false,
             buffering = false,
             playbackEnded = false,
+            endHandled = false,
             durationMs = 0L,
             positionMs = 0L,
         )
@@ -232,6 +270,78 @@ object PlayerLogic {
     fun setSpeed(state: PlayerUiState, speed: Float): PlayerUiState =
         state.copy(speed = normalizeSpeed(speed))
 
+    /** 更新“自动下一集”开关（偏好持久化由控制器负责）。 */
+    fun setAutoNext(state: PlayerUiState, enabled: Boolean): PlayerUiState =
+        state.copy(autoNextEpisode = enabled)
+
+    // ---- 播放结束 / 自动下一集 ----
+
+    /**
+     * 播放器报告当前集播放结束（STATE_ENDED）时的状态推进：
+     * - 错误态（[PlayerUiState.showError]/[PlayerUiState.allLinesFailed]）下忽略；
+     * - 已经处于结束态或本次结束已处理过（[PlayerUiState.endHandled]）：忽略，
+     *   避免同一集的重复结束事件连跳多集；
+     * - [autoNext] 开启且当前线路还有下一集：推进到下一集（清空进度与结束标记，
+     *   标记 [PlayerUiState.endHandled] 去重），返回 [PlaybackEndOutcome.AutoAdvance]；
+     * - 最后一集、[autoNext] 关闭或没有可播的集：进入结束态（[PlayerUiState.playbackEnded]），
+     *   展示控制层但不自动循环，返回 [PlaybackEndOutcome.ShowEnded]。
+     *
+     * 新一集真正开始播放（[setPlaying] true）、重播（[replay]）或手动切集/换线
+     * （[selectEpisode]/[selectLine]/[retryAndSwitchLine]）后，结束标记被清除，
+     * 自动下一集按新位置继续生效。
+     */
+    fun onPlaybackEnded(
+        state: PlayerUiState,
+        autoNext: Boolean = state.autoNextEpisode,
+    ): PlaybackEndOutcome {
+        if (state.showError || state.allLinesFailed) return PlaybackEndOutcome.Ignore(state)
+        if (state.playbackEnded || state.endHandled) return PlaybackEndOutcome.Ignore(state)
+        val line = state.currentLine
+        val episodeIndex = state.episodeIndex
+        val hasCurrent = line != null && episodeIndex != null && line.episodeAt(episodeIndex) != null
+        if (autoNext && hasCurrent && line != null && episodeIndex != null &&
+            episodeIndex + 1 < line.episodes.size
+        ) {
+            return PlaybackEndOutcome.AutoAdvance(
+                state.copy(
+                    episodeIndex = episodeIndex + 1,
+                    showError = false,
+                    allLinesFailed = false,
+                    isPlaying = false,
+                    buffering = false,
+                    playbackEnded = false,
+                    endHandled = true,
+                    durationMs = 0L,
+                    positionMs = 0L,
+                    panelVisible = false,
+                ),
+            )
+        }
+        return PlaybackEndOutcome.ShowEnded(
+            state.copy(
+                isPlaying = false,
+                buffering = false,
+                playbackEnded = true,
+                endHandled = true,
+                controlsVisible = true,
+                panelVisible = false,
+            ),
+        )
+    }
+
+    /**
+     * 重播当前集（结束态下点“重播”或“播放”）：清除结束标记与进度，
+     * 让同一集可以重新播放并在再次播完后重新触发自动下一集/结束态。
+     */
+    fun replay(state: PlayerUiState): PlayerUiState =
+        state.copy(
+            isPlaying = false,
+            buffering = false,
+            playbackEnded = false,
+            endHandled = false,
+            positionMs = 0L,
+        )
+
     /** 锁定/解锁控制层；锁定时收起选集面板并始终显示控制层，保证解锁入口可见。 */
     fun toggleLocked(state: PlayerUiState): PlayerUiState =
         if (state.locked) {
@@ -266,9 +376,16 @@ object PlayerLogic {
     fun togglePanel(state: PlayerUiState): PlayerUiState =
         if (state.panelVisible) closePanel(state) else openPanel(state)
 
-    /** 同步播放/暂停状态。 */
+    /**
+     * 同步播放/暂停状态。真正开始播放时清除缓冲、结束态与结束去重标记
+     * （新一集开始播放后自动下一集重新生效）。
+     */
     fun setPlaying(state: PlayerUiState, playing: Boolean): PlayerUiState =
-        state.copy(isPlaying = playing)
+        if (playing) {
+            state.copy(isPlaying = true, buffering = false, playbackEnded = false, endHandled = false)
+        } else {
+            state.copy(isPlaying = false)
+        }
 
     /** 同步缓冲状态。 */
     fun setBuffering(state: PlayerUiState, buffering: Boolean): PlayerUiState =

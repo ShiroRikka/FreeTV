@@ -26,14 +26,19 @@ import kotlinx.coroutines.launch
  * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐，
  * 以及选集/换源底部面板的显隐与线路/集切换（[selectLine]、[selectEpisode]）。
  *
+ * 播放结束（STATE_ENDED）交给 [PlayerLogic.onPlaybackEnded] 状态机：自动下一集
+ * 开启且当前线路有下一集时自动切到下一集并重新加载；最后一集或关闭时进入结束态
+ * （[PlayerController.replay] 可重播当前集）；重复的结束事件被去重。自动下一集
+ * 开关同样经 [UserDataStore] 持久化（默认开启，[setAutoNextEpisode] 修改）。
+ *
  * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
  * 本类只负责在正确时机通知"播的内容换了"。
  *
  * ExoPlayer 的具体实例由 UI 层创建（需要 Context），本类只通过 [attach]/
  * [release] 观察其事件并下发命令，因此可以在 JVM 上单测状态机与播放器委托。
  *
- * @param userDataStore 倍速偏好持久化；默认纯内存实现便于测试。
- * @param scope 读取/写入倍速偏好的协程作用域；生产由 Activity 注入主线程作用域，
+ * @param userDataStore 倍速与自动下一集偏好持久化；默认纯内存实现便于测试。
+ * @param scope 读取/写入偏好的协程作用域；生产由 Activity 注入主线程作用域，
  *   确保对播放器的调用发生在 ExoPlayer 的 applicaton 线程上。
  */
 class PlayerController(
@@ -49,6 +54,8 @@ class PlayerController(
     private var lastMediaUrl: String? = null
     /** 用户本次会话是否已手动改过倍速：冷启动迟到的持久化旧值不能覆盖新选择。 */
     private var speedChosenByUser = false
+    /** 用户本次会话是否已手动改过自动下一集开关：同样不让迟到的旧值覆盖。 */
+    private var autoNextChosenByUser = false
 
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -56,17 +63,16 @@ class PlayerController(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { current ->
-                PlayerLogic.setPlaying(current, isPlaying).let {
-                    if (isPlaying) it.copy(buffering = false, playbackEnded = false) else it
-                }
-            }
+            _state.update { current -> PlayerLogic.setPlaying(current, isPlaying) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                handlePlaybackEnded()
+                return
+            }
             _state.update { current ->
                 PlayerLogic.setBuffering(current, playbackState == Player.STATE_BUFFERING)
-                    .copy(playbackEnded = playbackState == Player.STATE_ENDED)
             }
         }
 
@@ -91,6 +97,7 @@ class PlayerController(
      */
     fun start(lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) {
         val currentSpeed = _state.value.speed
+        val currentAutoNext = _state.value.autoNextEpisode
         val initial = PlayerUiState.from(lines)
         val onLine = PlayerLogic.selectLine(initial, lineIndex)
         // 先清掉初始选中的第 0 集，再按用户点选的下标选集（越界时 selectEpisode 忽略）
@@ -99,10 +106,12 @@ class PlayerController(
             episodeIndex,
         ).copy(
             speed = currentSpeed,
+            autoNextEpisode = currentAutoNext,
             locked = false,
             controlsVisible = true,
         )
         loadSpeedPreference()
+        loadAutoNextPreference()
         notifyCastMedia()
         loadCurrent()
     }
@@ -155,6 +164,32 @@ class PlayerController(
         loadCurrent(reload = true)
     }
 
+    /**
+     * 播放器报告当前集播完（STATE_ENDED）：交给 [PlayerLogic.onPlaybackEnded] 决定
+     * 自动下一集 / 进入结束态 / 忽略重复事件。自动下一集时同步投屏媒体信息并
+     * 重新加载下一集；结束态停在当前集等待用户重播或返回，不自动循环。
+     */
+    private fun handlePlaybackEnded() {
+        val outcome = PlayerLogic.onPlaybackEnded(_state.value)
+        _state.value = outcome.state
+        if (outcome is PlaybackEndOutcome.AutoAdvance) {
+            notifyCastMedia()
+            loadCurrent(reload = true)
+        }
+    }
+
+    /**
+     * 重播当前集（结束态下点"重播"）：清除结束态并把进度归零后重新播放；
+     * 再次播完仍按当前自动下一集开关处理。
+     */
+    fun replay() {
+        _state.value = PlayerLogic.replay(_state.value)
+        val target = player ?: return
+        target.seekTo(0L)
+        target.play()
+        _state.update { PlayerLogic.setPlaying(it, true) }
+    }
+
     // ---- 选集/换源底部面板 ----
 
     /**
@@ -199,10 +234,10 @@ class PlayerController(
         }
         if (target.playbackState == Player.STATE_ENDED) {
             target.seekTo(0L)
-            _state.update { PlayerLogic.withProgress(it, positionMs = 0L) }
+            _state.update { PlayerLogic.replay(it) }
         }
         target.play()
-        _state.update { PlayerLogic.setPlaying(it, true).copy(playbackEnded = false) }
+        _state.update { PlayerLogic.setPlaying(it, true) }
     }
 
     /** 拖动进度条到指定毫秒；收敛到 0..当前总时长后交给播放器。 */
@@ -244,6 +279,25 @@ class PlayerController(
                 throw cause
             } catch (cause: Exception) {
                 // 持久化失败不崩溃；下次启动回退到上次成功保存的倍速
+            }
+        }
+    }
+
+    /**
+     * 切换"自动下一集"开关：立即更新状态并异步持久化到 [userDataStore]，
+     * 下次进入播放页恢复；持久化失败不撤销本次会话已生效的开关。
+     * 关闭后当前集播完只展示结束态（重播/返回），不再自动切到下一集。
+     */
+    fun setAutoNextEpisode(enabled: Boolean) {
+        autoNextChosenByUser = true
+        _state.update { PlayerLogic.setAutoNext(it, enabled) }
+        scope.launch {
+            try {
+                userDataStore.update { it.copy(autoNextEpisode = enabled) }
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                // 持久化失败不崩溃；下次启动回退到上次成功保存的开关
             }
         }
     }
@@ -308,6 +362,21 @@ class PlayerController(
         player?.setPlaybackSpeed(PlayerLogic.normalizeSpeed(speed))
     }
 
+    /** 读取持久化自动下一集开关；用户本次会话已手动切换过则不被迟到的旧值覆盖。 */
+    private fun loadAutoNextPreference() {
+        scope.launch {
+            val stored = try {
+                userDataStore.read().autoNextEpisode
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                UserData.DEFAULT_AUTO_NEXT_EPISODE
+            }
+            if (autoNextChosenByUser) return@launch
+            _state.update { PlayerLogic.setAutoNext(it, stored) }
+        }
+    }
+
     /** 绑定时从播放器同步一次当前播放/缓冲/进度，避免控制层显示与实际不一致。 */
     private fun syncFromPlayer(target: Player) {
         val current = _state.value
@@ -317,6 +386,7 @@ class PlayerController(
                 isPlaying = target.isPlaying,
                 buffering = target.playbackState == Player.STATE_BUFFERING,
                 playbackEnded = target.playbackState == Player.STATE_ENDED,
+                endHandled = target.playbackState == Player.STATE_ENDED,
             ),
             positionMs = target.currentPosition,
             durationMs = if (rawDuration > 0L) rawDuration else current.durationMs,

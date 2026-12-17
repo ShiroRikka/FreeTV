@@ -38,11 +38,12 @@ object PlayerGestureLogic {
 
     /**
      * 当前状态是否允许播放页手势：锁定后禁用全部手势（仅保留解锁按钮与返回），
-     * 播放失败/全部线路失败覆盖层激活或选集面板展开时同样禁用，
+     * 播放失败/全部线路失败覆盖层激活、选集面板展开或播放结束覆盖层展示时同样禁用，
      * 避免手势穿透到覆盖层/面板之下。
      */
     fun gesturesAllowed(state: PlayerUiState): Boolean =
-        !state.locked && !state.showError && !state.allLinesFailed && !state.panelVisible
+        !state.locked && !state.showError && !state.allLinesFailed && !state.panelVisible &&
+            !state.playbackEnded
 
     /**
      * 判定一次拖动并归类；位移未越过触摸阈值（[touchSlop]）或尺寸非法时返回 null

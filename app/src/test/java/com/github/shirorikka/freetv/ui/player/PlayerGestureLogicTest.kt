@@ -70,6 +70,11 @@ class PlayerGestureLogicTest {
     }
 
     @Test
+    fun endedStateDisablesGestures() {
+        assertFalse(PlayerGestureLogic.gesturesAllowed(PlayerUiState(playbackEnded = true)))
+    }
+
+    @Test
     fun zeroMovementBelowPositiveSlopIsNotADrag() {
         assertNull(PlayerGestureLogic.classifyDrag(dx = 0f, dy = 0f, startX = 10f, width = 400f, touchSlop = 8f))
     }
