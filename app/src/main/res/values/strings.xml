@@ -1,3 +1,14 @@
 <resources>
     <string name="app_name">FreeTV</string>
+
+    <string name="nav_search">搜索</string>
+    <string name="nav_detail">详情</string>
+    <string name="nav_player">播放</string>
+    <string name="nav_config">配置</string>
+
+    <string name="screen_search_title">聚合搜索</string>
+    <string name="screen_detail_title">影片详情</string>
+    <string name="screen_player_title">线路播放</string>
+    <string name="screen_config_title">播放源配置</string>
+    <string name="screen_placeholder_hint">敬请期待</string>
 </resources>
