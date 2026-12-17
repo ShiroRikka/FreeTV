@@ -2,12 +2,9 @@ package com.github.shirorikka.freetv.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -31,6 +28,7 @@ import com.github.shirorikka.freetv.ui.config.ConfigUiState
 /**
  * “我的 > 播放源”区块：查看/修改配置 URL、手动刷新、展示已加载的播放源数量与列表；
  * 从未成功加载且拉取失败时显示错误引导与重试入口。
+ * 区块按内容自然撑开（列表直接铺开、不再嵌套懒加载列表），可放进“我的”页的滚动容器。
  */
 @Composable
 fun ConfigSourceSection(
@@ -86,7 +84,7 @@ fun ConfigSourceSection(
 }
 
 @Composable
-private fun ColumnScope.ConfigStatusBody(state: ConfigUiState, onRetry: () -> Unit) {
+private fun ConfigStatusBody(state: ConfigUiState, onRetry: () -> Unit) {
     when {
         state.loading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -114,8 +112,8 @@ private fun ColumnScope.ConfigStatusBody(state: ConfigUiState, onRetry: () -> Un
                 )
             } else {
                 HorizontalDivider()
-                LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(config.sources, key = { it.api }) { source ->
+                Column {
+                    config.sources.forEach { source ->
                         Column(modifier = Modifier.padding(vertical = 8.dp)) {
                             Text(
                                 text = source.name,

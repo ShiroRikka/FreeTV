@@ -4,6 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import coil.imageLoader
 import com.github.shirorikka.freetv.data.cast.LocalRelayProxy
 import com.github.shirorikka.freetv.data.cast.UpnpDlnaCastApi
 import com.github.shirorikka.freetv.data.config.SharedPrefsConfigStore
@@ -11,13 +15,18 @@ import com.github.shirorikka.freetv.data.config.SourceConfigRepository
 import com.github.shirorikka.freetv.data.detail.DetailRepository
 import com.github.shirorikka.freetv.data.search.SearchRepository
 import com.github.shirorikka.freetv.data.source.OkHttpSourceApi
+import com.github.shirorikka.freetv.data.user.SharedPrefsUserDataStore
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
+import com.github.shirorikka.freetv.ui.settings.CoilImageCacheCleaner
+import com.github.shirorikka.freetv.ui.settings.SettingsController
+import com.github.shirorikka.freetv.ui.settings.loadAppInfo
 import com.github.shirorikka.freetv.ui.theme.FreeTVTheme
+import com.github.shirorikka.freetv.ui.theme.useDarkColors
 
 class MainActivity : ComponentActivity() {
 
@@ -55,14 +64,27 @@ class MainActivity : ComponentActivity() {
         val castController = CastController(castApi, relayProxy)
         val playerController = PlayerController(castController)
 
+        // 用户数据（主题偏好等）与“我的”页设置：主题先读持久化值，读取完成前按跟随系统展示
+        val settingsController = SettingsController(
+            userDataStore = SharedPrefsUserDataStore(
+                getSharedPreferences("freetv_user", MODE_PRIVATE),
+            ),
+            cacheCleaner = CoilImageCacheCleaner(applicationContext.imageLoader),
+        )
+        settingsController.start()
+        val appInfo = loadAppInfo(this)
+
         setContent {
-            FreeTVTheme {
+            val themeMode by settingsController.themeMode.collectAsState()
+            FreeTVTheme(darkTheme = themeMode.useDarkColors(isSystemInDarkTheme())) {
                 FreeTvNavHost(
                     configController = configController,
                     searchController = searchController,
                     detailController = detailController,
                     playerController = playerController,
                     castController = castController,
+                    settingsController = settingsController,
+                    appInfo = appInfo,
                 )
             }
         }

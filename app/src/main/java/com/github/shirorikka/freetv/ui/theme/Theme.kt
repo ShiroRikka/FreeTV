@@ -8,6 +8,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
+import com.github.shirorikka.freetv.data.user.ThemeMode
 
 /** 浅色 Material 3 配色：主色固定为 MyTV 品牌绿 #22C55E。 */
 val FreeTVLightColorScheme = lightColorScheme(
@@ -83,8 +84,9 @@ private val FreeTvShapes = Shapes(
 )
 
 /**
- * 全应用主题入口：默认跟随系统深浅色；不启用动态取色。
- * 后续票可在此传入用户手动选择的 [darkTheme]。
+ * 全应用主题入口：不启用动态取色。
+ * [darkTheme] 由调用方按用户主题模式解析：跟随系统时取系统深浅色，
+ * 固定浅色/深色时覆盖系统（见 [useDarkColors]）。
  */
 @Composable
 fun FreeTVTheme(
@@ -97,4 +99,11 @@ fun FreeTVTheme(
         shapes = FreeTvShapes,
         content = content,
     )
+}
+
+/** 把用户选择的主题模式与系统深浅色合成为实际是否使用深色配色。 */
+fun ThemeMode.useDarkColors(systemInDarkTheme: Boolean): Boolean = when (this) {
+    ThemeMode.System -> systemInDarkTheme
+    ThemeMode.Light -> false
+    ThemeMode.Dark -> true
 }
