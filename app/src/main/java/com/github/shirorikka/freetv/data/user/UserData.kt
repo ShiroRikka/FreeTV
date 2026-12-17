@@ -27,6 +27,11 @@ import kotlinx.serialization.Serializable
  * @param autoNextEpisode 播放器“自动下一集”开关（issue #33），默认开启：
  *   一集播完后自动切到当前线路的下一集；关闭时播完只展示结束状态（重播/返回）。
  *   默认值不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
+ * @param playRecords 播放记录（issue #34），唯一键为（[PlayRecord.sourceApi],
+ *   [PlayRecord.vodId]）：同一部影片只保留最近观看的线路/集/位置/完成标记。
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为空）。
+ *   读取后与写入前经 [sanitizePlayRecords] 清洗（空键丢弃、重复键保留最新、负值收敛、
+ *   限制总条数）。
  */
 @Serializable
 data class UserData(
@@ -46,6 +51,9 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val autoNextEpisode: Boolean = DEFAULT_AUTO_NEXT_EPISODE,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val playRecords: List<PlayRecord> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -59,6 +67,7 @@ data class UserData(
         playerSpeed = normalizedPlayerSpeed,
         enabledBySourceApi = enabledBySourceApi.filterKeys { it.isNotBlank() },
         sourceOrder = sourceOrder.filter { it.isNotBlank() }.distinct(),
+        playRecords = sanitizePlayRecords(playRecords),
     )
 
     companion object {

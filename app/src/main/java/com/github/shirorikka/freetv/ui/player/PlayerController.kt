@@ -5,12 +5,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.data.user.InMemoryUserDataStore
+import com.github.shirorikka.freetv.data.user.PlayRecord
+import com.github.shirorikka.freetv.data.user.PlayProgress
+import com.github.shirorikka.freetv.data.user.PlaybackPosition
 import com.github.shirorikka.freetv.data.user.UserData
 import com.github.shirorikka.freetv.data.user.UserDataStore
 import com.github.shirorikka.freetv.ui.cast.CastController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,17 +38,29 @@ import kotlinx.coroutines.launch
  * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
  * 本类只负责在正确时机通知"播的内容换了"。
  *
+ * 断点续播与播放记录（issue #34）：[start] 携带 [PlaybackMovieInfo] 时，
+ * - 读取（[UserDataStore] 中按源 api + vodId 唯一的 [PlayRecord]）与当前集匹配的
+ *   未完成记录，在播放器 READY 后 seek 到记录位置（只应用一次；用户手动 seek、
+ *   切集/换线/自动下一集/重播都会作废待应用的续播）；
+ * - 暂停、退出（[release]）、切集/换线、播放结束、重播时立即保存；
+ *   播放中由 [refreshProgress]（UI 每 500ms 驱动）按 [PlayProgress.SAVE_INTERVAL_MS]
+ *   节流，约每 5 秒保存一次；
+ * - 位置达到完成阈值（≥ 时长 95% 或距结尾 10 秒内）或播放器报告结束时标记完成，
+ *   已完成的集下次从头播放、不续播；达到阈值/结束的处理见 [PlayProgress]。
+ *
  * ExoPlayer 的具体实例由 UI 层创建（需要 Context），本类只通过 [attach]/
  * [release] 观察其事件并下发命令，因此可以在 JVM 上单测状态机与播放器委托。
  *
- * @param userDataStore 倍速与自动下一集偏好持久化；默认纯内存实现便于测试。
+ * @param userDataStore 倍速、自动下一集偏好与播放记录持久化；默认纯内存实现便于测试。
  * @param scope 读取/写入偏好的协程作用域；生产由 Activity 注入主线程作用域，
  *   确保对播放器的调用发生在 ExoPlayer 的 applicaton 线程上。
+ * @param nowMillis 当前时间（毫秒），用于记录更新时间与周期保存节流；测试可注入假时钟。
  */
 class PlayerController(
     private val castController: CastController,
     private val userDataStore: UserDataStore = InMemoryUserDataStore(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
 ) {
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -57,13 +73,36 @@ class PlayerController(
     /** 用户本次会话是否已手动改过自动下一集开关：同样不让迟到的旧值覆盖。 */
     private var autoNextChosenByUser = false
 
+    /** 当前播放影片的元信息（规范化后）；null 表示没有有效唯一键，不读写播放记录。 */
+    private var movieInfo: PlaybackMovieInfo? = null
+    /** 待应用的续播位置（毫秒）；播放器 READY 时只应用一次。 */
+    private var pendingSeekMs: Long? = null
+    /** 进行中的续播记录查询；切集/换线/手动 seek/重播/退出时取消并递增代号作废。 */
+    private var resumeLookupJob: Job? = null
+    private var resumeGeneration = 0L
+    /** 本次播放会话最近一次成功写入（或乐观写入）的记录，用于跳过内容相同的重复写盘。 */
+    private var lastPersistedRecord: PlayRecord? = null
+    /** 播放中周期保存的节流计时起点（最近一次周期保存/开始播放的时刻）。 */
+    private var lastPeriodicSaveAtMs: Long? = null
+
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             onPlaybackFailed()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            val wasPlaying = _state.value.isPlaying
+            if (isPlaying) {
+                // 真正开始播放时重置周期保存的节流计时
+                if (!wasPlaying) lastPeriodicSaveAtMs = nowMillis()
+            } else {
+                lastPeriodicSaveAtMs = null
+            }
             _state.update { current -> PlayerLogic.setPlaying(current, isPlaying) }
+            if (!isPlaying) {
+                // 暂停（含播放器自身暂停/缓冲中断）时保存当前线路/集/位置与完成标记
+                saveCurrentProgress()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -73,6 +112,9 @@ class PlayerController(
             }
             _state.update { current ->
                 PlayerLogic.setBuffering(current, playbackState == Player.STATE_BUFFERING)
+            }
+            if (playbackState == Player.STATE_READY) {
+                applyPendingSeekIfReady()
             }
         }
 
@@ -94,8 +136,16 @@ class PlayerController(
     /**
      * 进入播放页：用详情页的线路列表与用户点选的线路/集初始化状态。
      * 集下标越界时退回该线路第 0 集。保留当前会话的倍速选择并恢复持久化倍速。
+     *
+     * @param movie 当前影片元信息；提供且（源 api, vodId）均非空白时启用断点续播与
+     *   播放记录保存，为 null 或键空白时不读写播放记录（既有调用点可不传）。
      */
-    fun start(lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) {
+    fun start(
+        lines: List<PlayLine>,
+        lineIndex: Int,
+        episodeIndex: Int,
+        movie: PlaybackMovieInfo? = null,
+    ) {
         val currentSpeed = _state.value.speed
         val currentAutoNext = _state.value.autoNextEpisode
         val initial = PlayerUiState.from(lines)
@@ -110,6 +160,11 @@ class PlayerController(
             locked = false,
             controlsVisible = true,
         )
+        movieInfo = movie?.normalizedOrNull()
+        lastPersistedRecord = null
+        lastPeriodicSaveAtMs = null
+        clearPendingResume()
+        lookupResumePosition()
         loadSpeedPreference()
         loadAutoNextPreference()
         notifyCastMedia()
@@ -125,6 +180,7 @@ class PlayerController(
         applySpeed(_state.value.speed)
         syncFromPlayer(player)
         loadCurrent()
+        applyPendingSeekIfReady()
     }
 
     /**
@@ -132,10 +188,14 @@ class PlayerController(
      * ExoPlayer，若保留上次的地址，[loadCurrent] 会误判"地址未变"而跳过
      * setMediaItem，导致新播放器没有媒体源（黑屏且不报错）。
      *
-     * 状态（含当前倍速）保留：下次 start() 覆盖线路/集并重新读取持久化偏好，
-     * 使同一会话内离开再进入仍保持倍速。
+     * 退出前保存当前播放进度（暂停/退出保存，issue #34）；待应用的续播与
+     * 查询一并作废。状态（含当前倍速）保留：下次 start() 覆盖线路/集并重新读取
+     * 持久化偏好，使同一会话内离开再进入仍保持倍速。
      */
     fun release() {
+        saveCurrentProgress()
+        lastPeriodicSaveAtMs = null
+        clearPendingResume()
         player?.removeListener(playerListener)
         player = null
         lastMediaUrl = null
@@ -159,6 +219,9 @@ class PlayerController(
             lastMediaUrl = null
             return
         }
+        // 换线路后按新线路/集从头更新播放记录
+        clearPendingResume()
+        resetProgressRecord()
         // 切换线路后地址必然变化；若目标地址与上次相同则强制重建（重试语义）
         notifyCastMedia()
         loadCurrent(reload = true)
@@ -166,24 +229,37 @@ class PlayerController(
 
     /**
      * 播放器报告当前集播完（STATE_ENDED）：交给 [PlayerLogic.onPlaybackEnded] 决定
-     * 自动下一集 / 进入结束态 / 忽略重复事件。自动下一集时同步投屏媒体信息并
-     * 重新加载下一集；结束态停在当前集等待用户重播或返回，不自动循环。
+     * 自动下一集 / 进入结束态 / 忽略重复事件。自动下一集时同步投屏媒体信息、按
+     * 下一集（位置 0）更新播放记录并重新加载；结束态停在当前集并保存完成记录，
+     * 等待用户重播或返回，不自动循环。
      */
     private fun handlePlaybackEnded() {
         val outcome = PlayerLogic.onPlaybackEnded(_state.value)
         _state.value = outcome.state
-        if (outcome is PlaybackEndOutcome.AutoAdvance) {
-            notifyCastMedia()
-            loadCurrent(reload = true)
+        when (outcome) {
+            is PlaybackEndOutcome.AutoAdvance -> {
+                clearPendingResume()
+                resetProgressRecord()
+                notifyCastMedia()
+                loadCurrent(reload = true)
+            }
+            is PlaybackEndOutcome.ShowEnded -> {
+                lastPeriodicSaveAtMs = null
+                saveCurrentProgress(ended = true)
+            }
+            is PlaybackEndOutcome.Ignore -> Unit
         }
     }
 
     /**
      * 重播当前集（结束态下点"重播"）：清除结束态并把进度归零后重新播放；
-     * 再次播完仍按当前自动下一集开关处理。
+     * 播放记录同步重置为当前集位置 0、未完成，再次播完仍按当前自动下一集开关处理。
      */
     fun replay() {
         _state.value = PlayerLogic.replay(_state.value)
+        clearPendingResume()
+        resetProgressRecord()
+        lastPeriodicSaveAtMs = nowMillis()
         val target = player ?: return
         target.seekTo(0L)
         target.play()
@@ -195,7 +271,8 @@ class PlayerController(
     /**
      * 选集：切到当前线路的第 [episodeIndex] 集并立即加载新地址。
      * 越界下标或没有当前线路时忽略；与当前集相同不重载，但处于播放失败态时
-     * 视为重试（清除错误并重新加载）。切换成功后自动收起面板并同步投屏媒体信息。
+     * 视为重试（清除错误并重新加载）。切换成功后自动收起面板并同步投屏媒体信息，
+     * 播放记录更新为新集位置 0、未完成，待播放进度再写入。
      */
     fun selectEpisode(episodeIndex: Int) {
         val current = _state.value
@@ -203,6 +280,8 @@ class PlayerController(
         if (line.episodeAt(episodeIndex) == null) return
         if (episodeIndex == current.episodeIndex && !current.showError) return
         _state.value = PlayerLogic.closePanel(PlayerLogic.selectEpisode(current, episodeIndex))
+        clearPendingResume()
+        resetProgressRecord()
         notifyCastMedia()
         loadCurrent(reload = true)
     }
@@ -210,7 +289,8 @@ class PlayerController(
     /**
      * 换线路：切到第 [lineIndex] 条线路，优先保持同名集，找不到时退回该线路第 0 集；
      * 越界下标、空线路或重复点击当前线路时忽略。清除失败态，面板保持展开以便继续
-     * 选集；立即加载新地址并同步投屏媒体信息（已投出的电视据此提示重新投屏）。
+     * 选集；立即加载新地址并同步投屏媒体信息（已投出的电视据此提示重新投屏），
+     * 播放记录更新为新线路/集位置 0、未完成。
      */
     fun selectLine(lineIndex: Int) {
         val current = _state.value
@@ -218,38 +298,50 @@ class PlayerController(
         if (line.episodes.isEmpty()) return
         if (lineIndex == current.lineIndex) return
         _state.value = PlayerLogic.selectLine(current, lineIndex)
+        clearPendingResume()
+        resetProgressRecord()
         notifyCastMedia()
         loadCurrent(reload = true)
     }
 
     // ---- 自定义控制层动作 ----
 
-    /** 播放/暂停：已播放则暂停，否则播放；播完后再点从头开始。 */
+    /** 播放/暂停：已播放则暂停并保存进度，否则播放；播完后再点从头开始。 */
     fun togglePlayPause() {
         val target = player ?: return
         if (target.isPlaying) {
             target.pause()
             _state.update { PlayerLogic.setPlaying(it, false) }
+            lastPeriodicSaveAtMs = null
+            saveCurrentProgress()
             return
         }
         if (target.playbackState == Player.STATE_ENDED) {
             target.seekTo(0L)
             _state.update { PlayerLogic.replay(it) }
+            clearPendingResume()
+            resetProgressRecord()
         }
         target.play()
+        lastPeriodicSaveAtMs = nowMillis()
         _state.update { PlayerLogic.setPlaying(it, true) }
     }
 
-    /** 拖动进度条到指定毫秒；收敛到 0..当前总时长后交给播放器。 */
+    /** 拖动进度条到指定毫秒；收敛到 0..当前总时长后交给播放器。用户手动定位后不再应用待续播位置。 */
     fun seekTo(positionMs: Long) {
         val target = player ?: return
+        clearPendingResume()
         val duration = _state.value.durationMs
         val clamped = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
         target.seekTo(clamped)
         _state.update { PlayerLogic.withProgress(it, positionMs = clamped) }
     }
 
-    /** 刷新进度（UI 在播放页可见期间定时调用）：读取播放器当前进度与总时长。 */
+    /**
+     * 刷新进度（UI 在播放页可见期间每 500ms 调用一次）：读取播放器当前进度与总时长，
+     * 并在播放中按 [PlayProgress.SAVE_INTERVAL_MS] 节流保存播放记录（约每 5 秒一次，
+     * 不会每次刷新都写盘）。
+     */
     fun refreshProgress() {
         val target = player ?: return
         val rawDuration = target.duration
@@ -261,6 +353,7 @@ class PlayerController(
                 durationMs = if (rawDuration > 0L) rawDuration else current.durationMs,
             )
         }
+        saveProgressPeriodically()
     }
 
     /**
@@ -340,6 +433,185 @@ class PlayerController(
     /** 切换选集/换源底部面板显隐；锁定状态下不可打开。 */
     fun togglePanel() {
         _state.update { PlayerLogic.togglePanel(it) }
+    }
+
+    // ---- 断点续播与播放记录（issue #34） ----
+
+    /** 作废待应用的续播位置与进行中的查询（切集/换线/结束推进/重播/手动 seek/退出时调用）。 */
+    private fun clearPendingResume() {
+        pendingSeekMs = null
+        resumeGeneration++
+        resumeLookupJob?.cancel()
+        resumeLookupJob = null
+    }
+
+    /**
+     * 读取当前影片的播放记录并计算当前集是否能续播：同一集、未完成且位置 > 0 时
+     * 记下待应用位置，等播放器 READY 后 seek。读取失败（存储损坏/IO 异常）宽容
+     * 回退为从头播放，不影响进入播放页。查询返回前若切了集/换了线/手动 seek
+     * （代号变化或当前集已不同）则忽略迟到的结果。
+     */
+    private fun lookupResumePosition() {
+        val movie = movieInfo ?: return
+        val current = _state.value
+        val episodeIndex = current.episodeIndex ?: return
+        val episodeName = current.currentEpisode?.name ?: return
+        val generation = resumeGeneration
+        resumeLookupJob = scope.launch {
+            val records = try {
+                userDataStore.read().playRecords
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                emptyList()
+            }
+            if (generation != resumeGeneration) return@launch
+            val latest = _state.value
+            if (latest.episodeIndex != episodeIndex || latest.currentEpisode?.name != episodeName) {
+                return@launch
+            }
+            val record = PlayProgress.findRecord(records, movie.sourceApi, movie.vodId)
+            val seekMs = PlayProgress.resumePositionMs(record, episodeIndex, episodeName)
+            if (seekMs <= 0L) return@launch
+            pendingSeekMs = seekMs
+            applyPendingSeekIfReady()
+        }
+    }
+
+    /** 播放器已 READY 且存在待应用的续播位置时 seek 一次并清除待应用标记。 */
+    private fun applyPendingSeekIfReady() {
+        val seekMs = pendingSeekMs ?: return
+        val target = player ?: return
+        if (target.playbackState != Player.STATE_READY) return
+        pendingSeekMs = null
+        target.seekTo(seekMs)
+        val rawDuration = target.duration
+        _state.update { current ->
+            PlayerLogic.withProgress(
+                state = current,
+                positionMs = seekMs,
+                durationMs = if (rawDuration > 0L) rawDuration else current.durationMs,
+            )
+        }
+    }
+
+    /**
+     * 播放中周期保存的节流：由 [refreshProgress] 驱动（UI 每 500ms 调用），
+     * 距上次周期保存不足 [PlayProgress.SAVE_INTERVAL_MS] 时跳过；未在播放不保存。
+     * 首次调用只记录计时起点，不写盘。
+     */
+    private fun saveProgressPeriodically() {
+        if (!_state.value.isPlaying) return
+        val now = nowMillis()
+        val last = lastPeriodicSaveAtMs
+        if (last == null) {
+            lastPeriodicSaveAtMs = now
+            return
+        }
+        if (now - last < PlayProgress.SAVE_INTERVAL_MS) return
+        lastPeriodicSaveAtMs = now
+        saveCurrentProgress()
+    }
+
+    /** 当前影片 + 线路 + 集的定位信息；没有有效影片键或当前无可播集时为 null。 */
+    private fun currentPlaybackPosition(): PlaybackPosition? {
+        val movie = movieInfo ?: return null
+        val state = _state.value
+        val lineIndex = state.lineIndex ?: return null
+        val episodeIndex = state.episodeIndex ?: return null
+        val line = state.lines.getOrNull(lineIndex) ?: return null
+        val episode = line.episodeAt(episodeIndex) ?: return null
+        return PlaybackPosition(
+            sourceApi = movie.sourceApi,
+            vodId = movie.vodId,
+            title = movie.title,
+            posterUrl = movie.posterUrl,
+            year = movie.year,
+            remarks = movie.remarks,
+            lineIndex = lineIndex,
+            lineName = line.name,
+            episodeIndex = episodeIndex,
+            episodeName = episode.name,
+        )
+    }
+
+    /** 读取播放器当前进度与时长；结束事件且时长已知时位置取时长。 */
+    private fun capturePlayback(ended: Boolean): Pair<Long, Long> {
+        val state = _state.value
+        val target = player
+        val rawDuration = target?.duration ?: 0L
+        val duration = if (rawDuration > 0L) rawDuration else state.durationMs
+        val rawPosition = if (target != null) target.currentPosition else state.positionMs
+        val position = rawPosition.coerceAtLeast(0L)
+        return if (ended && duration > 0L) duration to duration else position to duration
+    }
+
+    /**
+     * 保存当前播放进度：按当前线路/集/位置构造记录，完成标记由 [PlayProgress.progressRecord]
+     * 按阈值或 `ended` 判定；同一部影片只保留最新记录，其他影片记录保留。
+     */
+    private fun saveCurrentProgress(ended: Boolean = false) {
+        val position = currentPlaybackPosition() ?: return
+        val (positionMs, durationMs) = capturePlayback(ended)
+        persistRecord(position, positionMs, durationMs, ended = ended, reset = false)
+    }
+
+    /** 切集/换线/重播时把记录重置到当前线路/集的位置 0、未完成。 */
+    private fun resetProgressRecord() {
+        val position = currentPlaybackPosition() ?: return
+        persistRecord(position, positionMs = 0L, durationMs = 0L, ended = false, reset = true)
+    }
+
+    /**
+     * 写回一条播放记录。内容与最近一次保存一致时跳过写盘（如暂停后紧接着退出）；
+     * 写入前先基于 [lastPersistedRecord] 乐观判断，实际记录在 [UserDataStore.update]
+     * 内基于存储中的最新快照重新计算（读取-改-写，不覆盖其他功能的并发修改）。
+     * 持久化失败不崩溃、不撤销本次会话的播放状态，下次保存重试。
+     */
+    private fun persistRecord(
+        position: PlaybackPosition,
+        positionMs: Long,
+        durationMs: Long,
+        ended: Boolean,
+        reset: Boolean,
+    ) {
+        val now = nowMillis()
+        val previous = lastPersistedRecord
+        val optimistic = if (reset) {
+            PlayProgress.resetRecord(position, now)
+        } else {
+            PlayProgress.progressRecord(previous, position, positionMs, durationMs, ended, now)
+        }
+        if (previous != null && optimistic.sameContentAs(previous)) return
+        lastPersistedRecord = optimistic
+        scope.launch {
+            try {
+                val updated = userDataStore.update { data ->
+                    val record = if (reset) {
+                        PlayProgress.resetRecord(position, now)
+                    } else {
+                        PlayProgress.progressRecord(
+                            existing = PlayProgress.findRecord(data.playRecords, position.sourceApi, position.vodId),
+                            position = position,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            ended = ended,
+                            nowMillis = now,
+                        )
+                    }
+                    data.copy(playRecords = PlayProgress.withRecord(data.playRecords, record))
+                }
+                PlayProgress.findRecord(updated.playRecords, position.sourceApi, position.vodId)?.let { saved ->
+                    lastPersistedRecord = saved
+                }
+            } catch (cause: CancellationException) {
+                if (lastPersistedRecord === optimistic) lastPersistedRecord = previous
+                throw cause
+            } catch (cause: Exception) {
+                // 持久化失败不崩溃；回退乐观缓存，下次保存重试
+                if (lastPersistedRecord === optimistic) lastPersistedRecord = previous
+            }
+        }
     }
 
     /** 读取持久化倍速并应用；用户已手动选择过则不被迟到的旧值覆盖。 */
