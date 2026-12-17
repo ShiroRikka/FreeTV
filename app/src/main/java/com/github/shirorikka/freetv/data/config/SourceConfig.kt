@@ -5,7 +5,7 @@ package com.github.shirorikka.freetv.data.config
  *
  * @param name 展示名称；配置中缺失时回退为 api_site 的键。
  * @param api 搜索接口地址（`api.php/provide/vod`）。
- * @param detail 站点详情页地址；配置中可缺失。
+ * @param detail 播放源详情页地址；配置中可缺失。
  */
 data class PlaySource(
     val name: String,

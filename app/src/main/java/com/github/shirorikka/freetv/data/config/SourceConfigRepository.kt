@@ -1,6 +1,7 @@
 package com.github.shirorikka.freetv.data.config
 
 import com.github.shirorikka.freetv.data.source.SourceApi
+import kotlinx.coroutines.CancellationException
 
 /** [SourceConfigRepository.load]/[SourceConfigRepository.refresh] 的结果。 */
 sealed interface ConfigLoadResult {
@@ -56,6 +57,8 @@ class SourceConfigRepository(
                 CachedConfig(url = url, rawJson = raw, fetchedAtEpochMs = now()),
             )
             ConfigLoadResult.Success(config, fromCache = false)
+        } catch (cause: CancellationException) {
+            throw cause // 协程取消不是“拉取失败”，不回退缓存
         } catch (cause: Exception) {
             if (cachedConfig != null) {
                 // 拉取失败但有上次成功的缓存：静默回退，无论是否过期

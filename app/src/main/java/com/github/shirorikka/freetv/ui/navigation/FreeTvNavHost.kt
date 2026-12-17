@@ -71,7 +71,10 @@ fun FreeTvNavHost(controller: ConfigController) {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (configState.error != null && !configState.loading) {
+            // 配置页自身已展示错误引导与重试，横幅避免重复
+            if (configState.error != null && !configState.loading &&
+                currentDestination?.route != TopLevelDestination.Config.route
+            ) {
                 Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
                     ConfigErrorGuidance(onRetry = controller::refresh)
                 }

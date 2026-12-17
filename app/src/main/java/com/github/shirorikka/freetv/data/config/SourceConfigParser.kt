@@ -11,7 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * - 根节点必须是 JSON 对象，否则抛 [SourceConfigException]；
  * - `cache_time` 缺失/非法 → 0（每次冷启动都重新拉取）；数字或数字字符串均可；
  * - `api_site` 缺失/类型错误 → 空播放源列表；
- * - 单个站点条目缺 `name` → 用键名兜底；缺 `detail` → null；
+ * - 单个播放源条目缺 `name` → 用键名兜底；缺 `detail` → null；
  *   缺可用 `api`（缺失或空白）或条目不是对象 → 跳过该条目。
  */
 class SourceConfigParser {

@@ -16,10 +16,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -35,7 +36,12 @@ import com.github.shirorikka.freetv.ui.config.ConfigUiState
 @Composable
 fun ConfigScreen(controller: ConfigController) {
     val state by controller.state.collectAsState()
-    var urlText by remember(state.url) { mutableStateOf(state.url) }
+    // 用户正在编辑时（dirty），异步加载完成不得覆盖输入框内容
+    var urlText by rememberSaveable { mutableStateOf("") }
+    var urlDirty by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.url) {
+        if (!urlDirty) urlText = state.url
+    }
 
     Column(
         modifier = Modifier
@@ -51,7 +57,10 @@ fun ConfigScreen(controller: ConfigController) {
 
         OutlinedTextField(
             value = urlText,
-            onValueChange = { urlText = it },
+            onValueChange = {
+                urlText = it
+                urlDirty = true
+            },
             label = { Text(stringResource(R.string.config_url_label)) },
             singleLine = true,
             enabled = !state.loading,
@@ -60,7 +69,10 @@ fun ConfigScreen(controller: ConfigController) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                onClick = { controller.updateUrl(urlText) },
+                onClick = {
+                    urlDirty = false
+                    controller.updateUrl(urlText)
+                },
                 enabled = !state.loading &&
                     urlText.isNotBlank() &&
                     urlText.trim() != state.url.trim(),
