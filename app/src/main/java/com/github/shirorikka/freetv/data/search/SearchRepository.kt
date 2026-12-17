@@ -1,6 +1,7 @@
 package com.github.shirorikka.freetv.data.search
 
 import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.source.CmsUrls
 import com.github.shirorikka.freetv.data.source.SourceApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -14,11 +15,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.URLEncoder
 
 /**
  * 聚合搜索（见 GLOSSARY.md「搜索结果」）：对全部播放源的 CMS 搜索接口
- * （`api.php/provide/vod?wd=关键词`）并发查询，随各源返回逐步发射聚合快照。
+ * （`api.php/provide/vod?ac=videolist&wd=关键词&pg=1`）并发查询，随各源返回
+ * 逐步发射聚合快照。URL 构造统一走 [CmsUrls]（含 `?url=` 打包代理源）。
+ *
+ * 主契约 `ac=videolist` 成功返回空列表或不可解析响应时，回退旧 `?wd=` 契约；
+ * 网络失败/超时直接视为该源失败，不回退。
  *
  * 容错原则：单个源超时/失败/返回脏数据只标记该源 failed，不影响其余源；
  * 全部源失败或无结果时快照照常发射（groups 为空或全部 failed），由 UI 提示。
@@ -76,10 +80,10 @@ class SearchRepository(
 
     private suspend fun querySource(source: PlaySource, keyword: String): SourceSearchResult {
         return try {
-            val raw = withTimeout(timeoutMillis) {
-                sourceApi.fetch(searchUrl(source.api, keyword))
+            val movies = withTimeout(timeoutMillis) {
+                fetchMovies(source.api, keyword)
             }
-            SourceSearchResult(source = source, movies = parseMovies(raw), failed = false)
+            SourceSearchResult(source = source, movies = movies, failed = false)
         } catch (cause: TimeoutCancellationException) {
             // 单源超时 = 该源失败，不向上传播
             SourceSearchResult.failed(source)
@@ -92,14 +96,28 @@ class SearchRepository(
     }
 
     /**
-     * CMS 搜索接口地址：`api?wd=关键词`（api 已带查询串时用 `&` 衔接）。
-     * 关键词经 URL 编码，`#`、`&`、`+`、`%` 等字符不会破坏请求。
+     * 一次源查询（同受单源超时约束）：
+     * 1. 主契约 [CmsUrls.search]；成功且解析出非空影片列表即返回；
+     * 2. 主响应为空列表或不可解析时，回退旧契约 [CmsUrls.legacySearch]；
+     *    回退仍失败/不可解析则抛出，由调用方标记该源失败；回退成功但空 = 成功空结果。
+     * 主契约的网络失败/超时直接抛出，不回退。
      */
-    private fun searchUrl(api: String, keyword: String): String {
-        val separator = if (api.contains('?')) '&' else '?'
-        val encoded = URLEncoder.encode(keyword, "UTF-8")
-        return "$api${separator}wd=$encoded"
+    private suspend fun fetchMovies(api: String, keyword: String): List<SearchMovie> {
+        val primaryRaw = sourceApi.fetch(CmsUrls.search(api, keyword))
+        val primaryMovies = parseOrNull(primaryRaw)
+        if (!primaryMovies.isNullOrEmpty()) return primaryMovies
+
+        val legacyRaw = sourceApi.fetch(CmsUrls.legacySearch(api, keyword))
+        return parseMovies(legacyRaw)
     }
+
+    /** 解析失败（不可解析的 JSON）返回 null；可解析但无有效条目返回空列表。 */
+    private fun parseOrNull(raw: String): List<SearchMovie>? =
+        try {
+            parseMovies(raw)
+        } catch (_: Exception) {
+            null
+        }
 
     /**
      * 宽容解析 CMS 搜索响应（`{"code":1,"list":[{"vod_name":...,"vod_pic":...}]}`）：
