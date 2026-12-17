@@ -32,6 +32,7 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.player.PlaybackMovieInfo
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchConfigStatus
 import com.github.shirorikka.freetv.ui.search.SearchController
@@ -208,8 +209,25 @@ fun FreeTvNavHost(
                         controller = detailController,
                         favoritesController = favoritesController,
                         onPlayEpisode = { lines, lineIndex, episodeIndex ->
+                            val current = detailController.state.value
+                            val detail = current.detail
+                            val sourceApi = current.selectedSource?.api
+                            val vodId = current.selectedVodId
                             detailController.selectEpisode(episodeIndex)
-                            playerController.start(lines, lineIndex, episodeIndex)
+                            // 带上当前详情元信息（源 api + vodId 唯一键），供播放记录/续播使用
+                            val movie = if (detail != null && sourceApi != null && vodId != null) {
+                                PlaybackMovieInfo(
+                                    sourceApi = sourceApi,
+                                    vodId = vodId,
+                                    title = detail.title,
+                                    posterUrl = detail.posterUrl,
+                                    year = detail.year,
+                                    remarks = detail.remarks,
+                                )
+                            } else {
+                                null
+                            }
+                            playerController.start(lines, lineIndex, episodeIndex, movie)
                             navController.navigate(SecondaryDestination.Player)
                         },
                         onRetry = { detailController.retry() },

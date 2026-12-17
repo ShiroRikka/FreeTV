@@ -32,6 +32,11 @@ import kotlinx.serialization.Serializable
  *   （保持与旧版本存储格式兼容）；读取后由 [sanitized] 过滤缺少键的条目、按唯一键去重并排序。
  * @param searchHistory 搜索历史（issue #28），最新搜索在前，最多 20 条；
  *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
+ * @param playRecords 播放记录（issue #34），唯一键为（[PlayRecord.sourceApi],
+ *   [PlayRecord.vodId]）：同一部影片只保留最近观看的线路/集/位置/完成标记。
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为空）。
+ *   读取后与写入前经 [sanitizePlayRecords] 清洗（空键丢弃、重复键保留最新、负值收敛、
+ *   限制总条数）。
  */
 @Serializable
 data class UserData(
@@ -58,6 +63,9 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val searchHistory: List<SearchHistoryEntry> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val playRecords: List<PlayRecord> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -70,6 +78,7 @@ data class UserData(
      * 去除非法字段值后的快照；写入存储前与从存储读出后都调用。
      * 收藏列表过滤缺少键的条目、按唯一键去重（保留后出现的条目）并按保存时间倒序（稳定排序）。
      * 搜索历史过滤空白条目、按规整关键词去重并截断到上限。
+     * 播放记录过滤空白键、按唯一键去重保留最新、收敛负值与越界位置并限制总条数。
      * 播放源偏好过滤空白 api，顺序去重并丢弃空白项。
      */
     fun sanitized(): UserData {
@@ -78,12 +87,14 @@ data class UserData(
         val cleanEnabled = enabledBySourceApi.filterKeys { it.isNotBlank() }
         val cleanOrder = sourceOrder.filter { it.isNotBlank() }.distinct()
         val cleanHistory = sanitizeSearchHistory(searchHistory)
+        val cleanRecords = sanitizePlayRecords(playRecords)
         return if (
             playerSpeed == cleanSpeed &&
             cleanFavorites === favorites &&
             cleanEnabled == enabledBySourceApi &&
             cleanOrder == sourceOrder &&
-            cleanHistory == searchHistory
+            cleanHistory == searchHistory &&
+            cleanRecords == playRecords
         ) {
             this
         } else {
@@ -93,6 +104,7 @@ data class UserData(
                 sourceOrder = cleanOrder,
                 favorites = cleanFavorites,
                 searchHistory = cleanHistory,
+                playRecords = cleanRecords,
             )
         }
     }
