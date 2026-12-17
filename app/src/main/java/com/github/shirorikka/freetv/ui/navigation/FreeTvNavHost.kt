@@ -29,6 +29,7 @@ import androidx.navigation.navArgument
 import com.github.shirorikka.freetv.data.search.MovieSourceCandidate
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
+import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.search.SearchController
@@ -49,6 +50,7 @@ import com.github.shirorikka.freetv.ui.settings.SettingsController
 @Composable
 fun FreeTvNavHost(
     configController: ConfigController,
+    sourceSettingsController: SourceSettingsController,
     searchController: SearchController,
     detailController: DetailController,
     playerController: PlayerController,
@@ -140,6 +142,7 @@ fun FreeTvNavHost(
                 composable(TopLevelDestination.Mine.route) {
                     MineScreen(
                         configController = configController,
+                        sourceSettingsController = sourceSettingsController,
                         settingsController = settingsController,
                         appInfo = appInfo,
                     )

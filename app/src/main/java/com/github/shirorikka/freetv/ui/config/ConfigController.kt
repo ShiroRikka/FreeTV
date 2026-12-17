@@ -27,10 +27,9 @@ data class ConfigUiState(
  */
 class ConfigController(
     private val repository: SourceConfigRepository,
+    // 控制器与应用同生命周期（进程级），无需取消；测试可注入确定性调度器。
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
-    // 控制器与应用同生命周期（进程级），无需取消。
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
     private val _state = MutableStateFlow(ConfigUiState())
     val state: StateFlow<ConfigUiState> = _state.asStateFlow()
 

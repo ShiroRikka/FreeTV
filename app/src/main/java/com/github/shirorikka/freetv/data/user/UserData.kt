@@ -18,6 +18,12 @@ import kotlinx.serialization.Serializable
  * @param exactMatchEnabled 搜索“精确匹配”开关（issue #23），默认开启：
  *   开启时搜索结果只保留规整标题包含规整查询的条目。默认值不写入 JSON
  *   （保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
+ * @param enabledBySourceApi 每个播放源的启用状态（issue #27），键为播放源 `api`：
+ *   缺失的键视为启用（新源与旧数据默认启用）；显式保存 `false` 表示禁用。
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
+ * @param sourceOrder 播放源的展示与搜索顺序（issue #27），元素为播放源 `api`：
+ *   按保存顺序排在前，未列出的配置源按配置顺序追加；已不在配置中的 api 被忽略。
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
  */
 @Serializable
 data class UserData(
@@ -28,6 +34,12 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val exactMatchEnabled: Boolean = DEFAULT_EXACT_MATCH_ENABLED,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val enabledBySourceApi: Map<String, Boolean> = emptyMap(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val sourceOrder: List<String> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -37,9 +49,11 @@ data class UserData(
         get() = normalizePlayerSpeed(playerSpeed)
 
     /** 去除非法字段值后的快照；写入存储前与从存储读出后都调用。 */
-    fun sanitized(): UserData =
-        if (playerSpeed == normalizedPlayerSpeed) this
-        else copy(playerSpeed = normalizedPlayerSpeed)
+    fun sanitized(): UserData = copy(
+        playerSpeed = normalizedPlayerSpeed,
+        enabledBySourceApi = enabledBySourceApi.filterKeys { it.isNotBlank() },
+        sourceOrder = sourceOrder.filter { it.isNotBlank() }.distinct(),
+    )
 
     companion object {
         const val DEFAULT_PLAYER_SPEED = 1.0f

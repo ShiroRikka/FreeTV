@@ -30,6 +30,11 @@
     <string name="config_refresh">立即刷新</string>
     <string name="config_loading">正在加载播放源配置…</string>
     <string name="config_sources_count">已加载 %1$d 个播放源</string>
+    <string name="config_sources_enabled_count">已启用 %1$d / 共 %2$d 个播放源</string>
+    <string name="config_source_toggle">启用 %1$s</string>
+    <string name="config_source_move_up">上移 %1$s</string>
+    <string name="config_source_move_down">下移 %1$s</string>
+    <string name="config_source_disabled">已禁用</string>
     <string name="config_from_cache">（来自缓存）</string>
     <string name="config_empty_sources">配置中没有可用播放源</string>
     <string name="config_error_title">播放源配置加载失败</string>
