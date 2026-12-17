@@ -30,6 +30,8 @@ import kotlinx.serialization.Serializable
  * @param favorites 收藏列表（issue #29）：唯一键为 `(sourceApi, vodId)`，同片多源各自独立；
  *   按 `savedAtMillis` 倒序（同时间保持存储顺序）。默认空列表不写入 JSON
  *   （保持与旧版本存储格式兼容）；读取后由 [sanitized] 过滤缺少键的条目、按唯一键去重并排序。
+ * @param searchHistory 搜索历史（issue #28），最新搜索在前，最多 20 条；
+ *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
  */
 @Serializable
 data class UserData(
@@ -53,6 +55,9 @@ data class UserData(
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     @Serializable(with = FavoritesSerializer::class)
     val favorites: List<Favorite> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val searchHistory: List<SearchHistoryEntry> = emptyList(),
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -64,6 +69,7 @@ data class UserData(
     /**
      * 去除非法字段值后的快照；写入存储前与从存储读出后都调用。
      * 收藏列表过滤缺少键的条目、按唯一键去重（保留后出现的条目）并按保存时间倒序（稳定排序）。
+     * 搜索历史过滤空白条目、按规整关键词去重并截断到上限。
      * 播放源偏好过滤空白 api，顺序去重并丢弃空白项。
      */
     fun sanitized(): UserData {
@@ -71,11 +77,13 @@ data class UserData(
         val cleanFavorites = sanitizeFavorites(favorites)
         val cleanEnabled = enabledBySourceApi.filterKeys { it.isNotBlank() }
         val cleanOrder = sourceOrder.filter { it.isNotBlank() }.distinct()
+        val cleanHistory = sanitizeSearchHistory(searchHistory)
         return if (
             playerSpeed == cleanSpeed &&
             cleanFavorites === favorites &&
             cleanEnabled == enabledBySourceApi &&
-            cleanOrder == sourceOrder
+            cleanOrder == sourceOrder &&
+            cleanHistory == searchHistory
         ) {
             this
         } else {
@@ -84,6 +92,7 @@ data class UserData(
                 enabledBySourceApi = cleanEnabled,
                 sourceOrder = cleanOrder,
                 favorites = cleanFavorites,
+                searchHistory = cleanHistory,
             )
         }
     }

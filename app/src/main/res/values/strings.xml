@@ -72,6 +72,16 @@
     <string name="search_episode_count">%1$d 集</string>
     <string name="search_poster_desc">%1$s 封面</string>
     <string name="search_poster_placeholder_desc">暂无封面</string>
+    <string name="search_recent_title">最近搜索</string>
+    <string name="search_recent_clear">清空</string>
+    <string name="search_recent_remove">移除 %1$s</string>
+    <string name="search_home_hint">输入关键词，搜索全部已启用的播放源</string>
+    <string name="search_config_missing_title">尚未配置播放源</string>
+    <string name="search_config_missing_hint">请前往「我的」添加播放源，或启用至少一个播放源后再搜索。</string>
+    <string name="search_config_error_title">播放源配置加载失败</string>
+    <string name="search_config_error_hint">请检查网络或配置 URL 后重试，或前往「我的」检查播放源配置。</string>
+    <string name="search_config_open_mine">前往我的</string>
+    <string name="search_config_retry">重试</string>
 
     <string name="detail_loading">正在加载影片详情…</string>
     <string name="detail_back">返回</string>
