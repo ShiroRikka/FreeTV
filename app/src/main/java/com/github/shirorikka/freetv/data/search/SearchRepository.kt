@@ -4,6 +4,7 @@ import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.detail.parsePlayLines
 import com.github.shirorikka.freetv.data.source.CmsUrls
 import com.github.shirorikka.freetv.data.source.CoverUrl
+import com.github.shirorikka.freetv.data.source.HttpStatusException
 import com.github.shirorikka.freetv.data.source.SourceApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.IOException
 
 /**
  * 聚合搜索（见 GLOSSARY.md「搜索结果」）：对全部播放源的 CMS 搜索接口
@@ -29,8 +31,10 @@ import kotlinx.serialization.json.JsonPrimitive
  * 网络失败/超时直接视为该源失败，不回退。主契约返回了非空 `list` 但条目
  * 全部被过滤（如全是 0 集条目）时属于成功空结果，不再回退、不标记失败。
  *
- * 容错原则：单个源超时/失败/返回脏数据只标记该源 failed，不影响其余源；
- * 全部源失败或无结果时快照照常发射（groups 为空或全部 failed），由 UI 提示。
+ * 容错原则：单个源超时/失败/返回脏数据只标记该源 failed 并归类原因
+ * （见 [SourceFailureReason]），不影响其余源；全部源失败或无结果时快照
+ * 照常发射（groups 为空或全部 failed），由 UI 提示。单源重试经 [querySource]
+ * 只重新请求该源第 1 页（与聚合搜索共用同一套查询/解析/分类逻辑）。
  * MVP 不做跨源去重。
  *
  * 网络侧 seam 是 [SourceApi]，经脚本化 fake 驱动。
@@ -83,20 +87,39 @@ class SearchRepository(
         }
     }
 
-    private suspend fun querySource(source: PlaySource, keyword: String): SourceSearchResult {
+    /**
+     * 单源查询（[search] 的并发单元与单源重试共用）：只请求该源第 1 页
+     * （主契约 `pg=1`；主响应为空列表或不可解析时按既有契约回退旧 `?wd=` 契约）。
+     *
+     * 失败不抛出，而是按 [SourceFailureReason] 分类返回：超时 → Timeout、
+     * 非 2xx HTTP → HttpError、响应无法解析 → ParseError、其他传输错误 → NetworkError。
+     * 协程取消向上传播，绝不折算为"源失败"；关键词为空白时不发请求，返回成功空结果。
+     */
+    suspend fun querySource(source: PlaySource, keyword: String): SourceSearchResult {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) {
+            return SourceSearchResult(source = source, movies = emptyList())
+        }
         return try {
             val movies = withTimeout(timeoutMillis) {
-                fetchMovies(source.api, keyword)
+                fetchMovies(source.api, trimmed)
             }
-            SourceSearchResult(source = source, movies = movies, failed = false)
+            SourceSearchResult(source = source, movies = movies)
         } catch (cause: TimeoutCancellationException) {
             // 单源超时 = 该源失败，不向上传播
-            SourceSearchResult.failed(source)
+            SourceSearchResult.failed(source, SourceFailureReason.Timeout)
         } catch (cause: CancellationException) {
             throw cause // 协程取消不是"源失败"，向上传播
+        } catch (cause: HttpStatusException) {
+            SourceSearchResult.failed(source, SourceFailureReason.HttpError)
+        } catch (cause: SourceParseException) {
+            SourceSearchResult.failed(source, SourceFailureReason.ParseError)
+        } catch (cause: IOException) {
+            // 连接失败、读取中断等传输错误
+            SourceSearchResult.failed(source, SourceFailureReason.NetworkError)
         } catch (cause: Exception) {
-            // 网络失败、脏 JSON 都只标记该源失败，不阻塞其余源
-            SourceSearchResult.failed(source)
+            // 未知异常同样只标记该源失败，不阻塞其余源
+            SourceSearchResult.failed(source, SourceFailureReason.NetworkError)
         }
     }
 
@@ -136,7 +159,12 @@ class SearchRepository(
     internal fun parseMovies(raw: String, api: String): List<SearchMovie> = parsePage(raw, api).movies
 
     private fun parsePage(raw: String, api: String): ParsedPage {
-        val root = json.parseToJsonElement(raw)
+        val root = try {
+            json.parseToJsonElement(raw)
+        } catch (cause: Exception) {
+            // 响应整体不是合法 JSON：归为"响应无法解析"而不是网络错误
+            throw SourceParseException("Unparseable search response from $api", cause)
+        }
         val rootObject = root as? JsonObject ?: return ParsedPage(listed = 0, movies = emptyList())
         val list = rootObject["list"] as? JsonArray ?: return ParsedPage(listed = 0, movies = emptyList())
         val movies = list.mapNotNull { element -> parseMovie(element, api) }

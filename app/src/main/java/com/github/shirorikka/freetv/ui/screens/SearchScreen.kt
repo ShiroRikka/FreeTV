@@ -23,12 +23,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,15 +50,18 @@ import coil.compose.SubcomposeAsyncImage
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.search.SearchMovie
+import com.github.shirorikka.freetv.data.search.SourceFailureReason
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
 
 /**
  * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按源分组展示，
- * 可按源过滤；搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源；
- * 全部源无结果时给出明确提示。每条结果为带封面、片名、年份/备注与集数的
- * 海报卡片，封面缺失或加载失败显示占位图；点击影片即回调 [onOpenMovie] 进入详情页。
+ * 可按源过滤；搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源，
+ * 在状态区汇总为“失败 N”，展开后列出失败源名称、原因类别与单源重试入口；
+ * 全部源无结果/全部源失败/部分源失败时均有明确提示。每条结果为带封面、片名、
+ * 年份/备注与集数的海报卡片，封面缺失或加载失败显示占位图；点击影片即回调
+ * [onOpenMovie] 进入详情页。
  */
 @Composable
 fun SearchScreen(
@@ -64,6 +70,12 @@ fun SearchScreen(
 ) {
     val state by controller.state.collectAsState()
     var keywordText by rememberSaveable { mutableStateOf("") }
+    var failuresExpanded by rememberSaveable { mutableStateOf(false) }
+
+    // 新搜索开始时收起失败面板；结果返回后若仍有失败源可再次展开
+    LaunchedEffect(state.searching) {
+        if (state.searching) failuresExpanded = false
+    }
 
     Column(
         modifier = Modifier
@@ -99,6 +111,9 @@ fun SearchScreen(
 
         SearchBody(
             state = state,
+            failuresExpanded = failuresExpanded,
+            onToggleFailures = { failuresExpanded = !failuresExpanded },
+            onRetrySource = controller::retrySource,
             onSelectSource = controller::setSourceFilter,
             onOpenMovie = onOpenMovie,
         )
@@ -108,6 +123,9 @@ fun SearchScreen(
 @Composable
 private fun ColumnScope.SearchBody(
     state: SearchUiState,
+    failuresExpanded: Boolean,
+    onToggleFailures: () -> Unit,
+    onRetrySource: (PlaySource) -> Unit,
     onSelectSource: (PlaySource?) -> Unit,
     onOpenMovie: (source: PlaySource, movie: SearchMovie) -> Unit,
 ) {
@@ -129,35 +147,118 @@ private fun ColumnScope.SearchBody(
 
         aggregate.groups.isEmpty() -> EmptySearchHint(R.string.search_no_sources)
 
-        aggregate.groups.all { it.failed } -> EmptySearchHint(R.string.search_all_failed)
-
-        aggregate.groups.filter { !it.failed }.all { it.movies.isEmpty() } ->
-            EmptySearchHint(R.string.search_no_results)
-
         else -> {
-            SourceFilterRow(
-                groups = aggregate.groups,
-                selected = state.sourceFilter,
-                onSelect = onSelectSource,
-            )
-            val visible = aggregate.groups
-                .filter { !it.failed && it.movies.isNotEmpty() }
-                .filter { state.sourceFilter == null || it.source == state.sourceFilter }
-            if (visible.isEmpty()) {
-                // 过滤到了无结果/失败的源：给出明确提示而非空白
-                val group = aggregate.groups.firstOrNull { it.source == state.sourceFilter }
-                EmptySearchHint(
-                    if (group?.failed == true) R.string.search_group_failed
-                    else R.string.search_no_results,
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+            val failed = state.failedSources
+            val succeededWithMovies = aggregate.groups.filter { !it.failed && it.movies.isNotEmpty() }
+            when {
+                // 全部源失败：明确提示 + 失败列表（含原因与单源重试）
+                aggregate.groups.all { it.failed } -> {
+                    FailedSourcesSection(
+                        failed = failed,
+                        retrying = state.retryingSources,
+                        expanded = failuresExpanded,
+                        onToggle = onToggleFailures,
+                        onRetry = onRetrySource,
+                    )
+                    EmptySearchHint(R.string.search_all_failed)
+                }
+
+                // 没有任何成功源返回影片（可能同时有失败源）
+                succeededWithMovies.isEmpty() -> {
+                    if (failed.isNotEmpty()) {
+                        FailedSourcesSection(
+                            failed = failed,
+                            retrying = state.retryingSources,
+                            expanded = failuresExpanded,
+                            onToggle = onToggleFailures,
+                            onRetry = onRetrySource,
+                        )
+                    }
+                    EmptySearchHint(R.string.search_no_results)
+                }
+
+                // 部分源失败：失败汇总仍显示在状态区，成功源结果照常展示
+                else -> {
+                    if (failed.isNotEmpty()) {
+                        FailedSourcesSection(
+                            failed = failed,
+                            retrying = state.retryingSources,
+                            expanded = failuresExpanded,
+                            onToggle = onToggleFailures,
+                            onRetry = onRetrySource,
+                        )
+                    }
+                    SourceFilterRow(
+                        groups = succeededWithMovies,
+                        selected = state.sourceFilter,
+                        onSelect = onSelectSource,
+                    )
+                    val visible = succeededWithMovies
+                        .filter { state.sourceFilter == null || it.source == state.sourceFilter }
+                    if (visible.isEmpty()) {
+                        // 过滤到了无结果的源：给出明确提示而非空白
+                        EmptySearchHint(R.string.search_no_results)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                        ) {
+                            items(visible) { group ->
+                                SourceResultGroup(group, onOpenMovie)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 失败源状态区：汇总为“失败 N”筛选芯片，点按展开/收起失败源列表；
+ * 每项展示源名称、失败原因类别与单源重试入口（重试中禁用并提示）。
+ */
+@Composable
+private fun FailedSourcesSection(
+    failed: List<SourceSearchResult>,
+    retrying: Set<PlaySource>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onRetry: (PlaySource) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FilterChip(
+            selected = expanded,
+            onClick = onToggle,
+            label = { Text(stringResource(R.string.search_failed_count, failed.size)) },
+            colors = FilterChipDefaults.filterChipColors(
+                labelColor = MaterialTheme.colorScheme.error,
+                selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+        )
+        if (expanded) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(visible) { group ->
-                        SourceResultGroup(group, onOpenMovie)
+                    failed.forEach { group ->
+                        FailedSourceRow(
+                            group = group,
+                            retrying = group.source in retrying,
+                            onRetry = { onRetry(group.source) },
+                        )
                     }
                 }
             }
@@ -166,12 +267,65 @@ private fun ColumnScope.SearchBody(
 }
 
 @Composable
+private fun FailedSourceRow(
+    group: SourceSearchResult,
+    retrying: Boolean,
+    onRetry: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = group.source.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            group.failureReason?.let { reason ->
+                Text(
+                    text = stringResource(reason.labelRes()),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        TextButton(
+            onClick = onRetry,
+            enabled = !retrying,
+        ) {
+            Text(
+                text = stringResource(
+                    if (retrying) R.string.search_retry_source_in_progress
+                    else R.string.search_retry_source,
+                ),
+            )
+        }
+    }
+}
+
+private fun SourceFailureReason.labelRes(): Int = when (this) {
+    SourceFailureReason.Timeout -> R.string.search_failure_timeout
+    SourceFailureReason.HttpError -> R.string.search_failure_http
+    SourceFailureReason.ParseError -> R.string.search_failure_parse
+    SourceFailureReason.NetworkError -> R.string.search_failure_network
+}
+
+@Composable
 private fun SourceFilterRow(
     groups: List<SourceSearchResult>,
     selected: PlaySource?,
     onSelect: (PlaySource?) -> Unit,
 ) {
-    // 播放源配置常见几十项，过滤条横向滚动避免挤压/溢出
+    // 播放源配置常见几十项，过滤条横向滚动避免挤压/溢出；失败源在失败面板中展示，不占过滤芯片
     Row(
         modifier = Modifier
             .fillMaxWidth()

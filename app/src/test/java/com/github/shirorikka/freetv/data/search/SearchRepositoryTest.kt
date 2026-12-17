@@ -1,14 +1,17 @@
 package com.github.shirorikka.freetv.data.search
 
 import com.github.shirorikka.freetv.data.config.PlaySource
+import com.github.shirorikka.freetv.data.source.HttpStatusException
 import com.github.shirorikka.freetv.data.source.ScriptedSourceApi
 import com.github.shirorikka.freetv.data.source.SourceApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -126,9 +129,10 @@ class SearchRepositoryTest {
             responses = mapOf(
                 primaryUrl(sourceA.api, "x") to searchResponse("正常影片"),
                 primaryUrl(sourceC.api, "x") to "这不是 JSON{{{",
+                legacyUrl(sourceC.api, "x") to "仍然不是 JSON{{{",
             ),
             failures = mapOf(
-                primaryUrl(sourceB.api, "x") to java.io.IOException("HTTP 404 for ${sourceB.api}"),
+                primaryUrl(sourceB.api, "x") to HttpStatusException(404, primaryUrl(sourceB.api, "x")),
             ),
         )
         val repository = SearchRepository(api)
@@ -143,11 +147,53 @@ class SearchRepositoryTest {
         // 正常源结果照常展示
         assertEquals(listOf("正常影片"), byName.getValue("源A").movies.map { it.title })
         assertFalse(byName.getValue("源A").failed)
-        // 404 源与脏 JSON 源各自标记失败，不拖垮整页
+        assertNull(byName.getValue("源A").failureReason)
+        // 404 源与脏 JSON 源各自标记失败并带原因分类，不拖垮整页
         assertTrue(byName.getValue("源B").failed)
+        assertEquals(SourceFailureReason.HttpError, byName.getValue("源B").failureReason)
         assertTrue(byName.getValue("源C").failed)
+        assertEquals(SourceFailureReason.ParseError, byName.getValue("源C").failureReason)
         assertEquals(emptyList<SearchMovie>(), byName.getValue("源B").movies)
         assertEquals(emptyList<SearchMovie>(), byName.getValue("源C").movies)
+    }
+
+    @Test
+    fun classifiesTimeoutHttpParseAndNetworkFailuresDistinctly() = runTest {
+        val timeoutSource = PlaySource("超时源", "https://timeout.example/api.php/provide/vod", null)
+        val httpSource = PlaySource("HTTP错误源", "https://http.example/api.php/provide/vod", null)
+        val parseSource = PlaySource("解析失败源", "https://parse.example/api.php/provide/vod", null)
+        val networkSource = PlaySource("网络错误源", "https://network.example/api.php/provide/vod", null)
+        val okSource = PlaySource("正常源", "https://ok.example/api.php/provide/vod", null)
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(okSource.api, "x") to searchResponse("正常影片"),
+                primaryUrl(parseSource.api, "x") to "这不是 JSON{{{",
+                legacyUrl(parseSource.api, "x") to "仍然不是 JSON{{{",
+            ),
+            failures = mapOf(
+                primaryUrl(httpSource.api, "x") to
+                    HttpStatusException(503, primaryUrl(httpSource.api, "x")),
+                primaryUrl(networkSource.api, "x") to java.io.IOException("connection reset"),
+            ),
+            delaysMillis = mapOf(primaryUrl(timeoutSource.api, "x") to 30_000L),
+        )
+        val repository = SearchRepository(api, timeoutMillis = 8_000L)
+
+        val final = repository
+            .search(listOf(okSource, timeoutSource, httpSource, parseSource, networkSource), "x")
+            .toList()
+            .last()
+
+        val byName = final.groups.associateBy { it.source.name }
+        assertFalse(byName.getValue("正常源").failed)
+        assertNull(byName.getValue("正常源").failureReason)
+        assertEquals(SourceFailureReason.Timeout, byName.getValue("超时源").failureReason)
+        assertEquals(SourceFailureReason.HttpError, byName.getValue("HTTP错误源").failureReason)
+        assertEquals(SourceFailureReason.ParseError, byName.getValue("解析失败源").failureReason)
+        assertEquals(SourceFailureReason.NetworkError, byName.getValue("网络错误源").failureReason)
+        assertTrue(final.groups.filter { it.failed }.all { it.movies.isEmpty() })
+        assertEquals(5, final.completed)
+        assertTrue(final.finished)
     }
 
     @Test
@@ -167,6 +213,7 @@ class SearchRepositoryTest {
         assertTrue(final.finished)
         val byName = final.groups.associateBy { it.source.name }
         assertTrue(byName.getValue("源A").failed) // 超时 = 该源失败
+        assertEquals(SourceFailureReason.Timeout, byName.getValue("源A").failureReason)
         assertEquals(listOf("快源影片"), byName.getValue("源B").movies.map { it.title })
         // 主契约超时是传输失败，不应再回退旧契约
         assertFalse(api.fetchedUrls.contains(legacyUrl(sourceA.api, "x")))
@@ -306,6 +353,7 @@ class SearchRepositoryTest {
 
         val group = final.groups.single()
         assertTrue(group.failed)
+        assertEquals(SourceFailureReason.ParseError, group.failureReason)
         assertTrue(group.movies.isEmpty())
         assertEquals(
             listOf(
@@ -341,7 +389,7 @@ class SearchRepositoryTest {
                 legacyUrl(sourceA.api, "x") to searchResponse("不应被请求的影片"),
             ),
             failures = mapOf(
-                primaryUrl(sourceA.api, "x") to java.io.IOException("HTTP 403"),
+                primaryUrl(sourceA.api, "x") to java.io.IOException("connection reset"),
             ),
         )
         val repository = SearchRepository(api)
@@ -350,8 +398,135 @@ class SearchRepositoryTest {
 
         val group = final.groups.single()
         assertTrue(group.failed)
+        assertEquals(SourceFailureReason.NetworkError, group.failureReason)
         assertTrue(group.movies.isEmpty())
         assertEquals(listOf("${sourceA.api}?ac=videolist&wd=x&pg=1"), api.fetchedUrls)
+    }
+
+    @Test
+    fun retryOnASingleSourceRequestsOnlyThatSourcePageOneAndRecovers() = runTest {
+        val targetUrl = primaryUrl(sourceA.api, "x")
+        val otherUrl = primaryUrl(sourceB.api, "x")
+        var targetCalls = 0
+        val api = object : SourceApi {
+            val fetchedUrls = mutableListOf<String>()
+
+            override suspend fun fetch(url: String): String {
+                fetchedUrls += url
+                return when (url) {
+                    targetUrl -> {
+                        targetCalls++
+                        if (targetCalls == 1) throw HttpStatusException(503, url)
+                        searchResponse("恢复影片")
+                    }
+                    otherUrl -> searchResponse("其他源影片")
+                    else -> throw IllegalStateException("unexpected url $url")
+                }
+            }
+        }
+        val repository = SearchRepository(api)
+
+        val initial = repository.search(listOf(sourceA, sourceB), "x").toList().last()
+        val failedA = initial.groups.first { it.source == sourceA }
+        assertTrue(failedA.failed)
+        assertEquals(SourceFailureReason.HttpError, failedA.failureReason)
+        api.fetchedUrls.clear()
+
+        val retried = repository.querySource(sourceA, "x")
+
+        assertFalse(retried.failed)
+        assertNull(retried.failureReason)
+        assertEquals(listOf("恢复影片"), retried.movies.map { it.title })
+        // 重试只重新请求该源第 1 页一次，不触碰其他源
+        assertEquals(listOf(targetUrl), api.fetchedUrls)
+    }
+
+    @Test
+    fun retryThatStillFailsKeepsTheFailureReason() = runTest {
+        val primary = primaryUrl(sourceA.api, "x")
+        val api = ScriptedSourceApi(
+            responses = emptyMap(),
+            failures = mapOf(primary to HttpStatusException(403, primary)),
+        )
+        val repository = SearchRepository(api)
+
+        val retried = repository.querySource(sourceA, "x")
+
+        assertTrue(retried.failed)
+        assertEquals(SourceFailureReason.HttpError, retried.failureReason)
+        assertTrue(retried.movies.isEmpty())
+        // HTTP 错误不回退旧契约：恰好只发一次该源请求
+        assertEquals(listOf(primary), api.fetchedUrls)
+
+        val again = repository.querySource(sourceA, "x")
+        assertTrue(again.failed)
+        assertEquals(SourceFailureReason.HttpError, again.failureReason)
+        assertEquals(listOf(primary, primary), api.fetchedUrls)
+    }
+
+    @Test
+    fun retryStillFailingOnUnparseableResponseReportsParseError() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(sourceA.api, "x") to "不是 JSON{{{",
+                legacyUrl(sourceA.api, "x") to "仍然不是 JSON{{{",
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val retried = repository.querySource(sourceA, "x")
+
+        assertTrue(retried.failed)
+        assertEquals(SourceFailureReason.ParseError, retried.failureReason)
+        assertTrue(retried.movies.isEmpty())
+        assertEquals(
+            listOf(primaryUrl(sourceA.api, "x"), legacyUrl(sourceA.api, "x")),
+            api.fetchedUrls,
+        )
+    }
+
+    @Test
+    fun retrySourceKeywordIsTrimmedAndEmptyKeywordMakesNoRequest() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(primaryUrl(sourceA.api, "x") to searchResponse("影片")),
+        )
+        val repository = SearchRepository(api)
+
+        val blank = repository.querySource(sourceA, "   ")
+        assertFalse(blank.failed)
+        assertTrue(blank.movies.isEmpty())
+        assertTrue(api.fetchedUrls.isEmpty())
+
+        val ok = repository.querySource(sourceA, "  x  ")
+        assertFalse(ok.failed)
+        assertEquals(listOf("影片"), ok.movies.map { it.title })
+        assertEquals(listOf(primaryUrl(sourceA.api, "x")), api.fetchedUrls)
+    }
+
+    @Test
+    fun singleSourceRetryCancellationPropagatesInsteadOfBecomingFailure() = runTest {
+        val api = object : SourceApi {
+            override suspend fun fetch(url: String): String = kotlinx.coroutines.awaitCancellation()
+        }
+        val repository = SearchRepository(api)
+        var result: SourceSearchResult? = null
+        var cancellationCaught = false
+        val job = launch {
+            try {
+                result = repository.querySource(sourceA, "x")
+            } catch (cause: CancellationException) {
+                cancellationCaught = true
+                throw cause
+            }
+        }
+        runCurrent()
+
+        job.cancel()
+        job.join()
+
+        assertTrue(cancellationCaught)
+        assertNull(result) // 取消不折算成"源失败"结果
+        assertTrue(job.isCancelled)
     }
 
     @Test
