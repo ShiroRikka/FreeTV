@@ -3,6 +3,7 @@ package com.github.shirorikka.freetv.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +36,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +61,7 @@ import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.MovieDetail
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.ui.detail.DetailController
+import com.github.shirorikka.freetv.ui.detail.DetailSourceOption
 import com.github.shirorikka.freetv.ui.detail.DetailUiState
 import com.github.shirorikka.freetv.ui.detail.EpisodeRange
 import com.github.shirorikka.freetv.ui.detail.detailMetadata
@@ -75,12 +81,15 @@ private const val SYNOPSIS_COLLAPSED_LINES = 3
 
 /**
  * 详情页（全屏二级页）：Hero 背景封面/前景海报、标题与元信息、
- * 可折叠简介、横向滚动线路 Tab 与按每 50 集分段的选集网格
- * （见 GLOSSARY.md「线路」「集」「影片详情」）。
+ * 可折叠简介、可切换播放源（仅聚合搜索带入候选时展示）、横向滚动线路 Tab 与
+ * 按每 50 集分段的选集网格（见 GLOSSARY.md「播放源」「线路」「集」「影片详情」）。
  *
  * - 顶部返回按钮调用 [onBack]；
  * - 点选任意一集回调 [onPlayEpisode]（携带全部线路与选中下标）进入播放；
- * - 加载中、加载失败（[onRetry] 重试）、空详情、无可播放线路均有明确提示。
+ * - 有候选源时展示播放源列表，当前源高亮；点选其他源由控制器重新拉取并切换，
+ *   切换失败时仅当前源报错，源列表仍可见以便重试或切回已加载源；
+ * - 无候选时仅主源可用，不展示源切换行；
+ * - 加载中、加载失败（[onRetry] 重试当前选中源）、空详情、无可播放线路均有明确提示。
  */
 @Composable
 fun DetailScreen(
@@ -94,25 +103,38 @@ fun DetailScreen(
     val title = detail?.title ?: stringResource(R.string.nav_detail)
 
     when {
-        state.loading -> DetailStateLayout(title = title, onBack = onBack) {
-            LoadingHint()
-        }
-
-        state.error -> DetailStateLayout(title = title, onBack = onBack) {
+        state.error -> DetailStateLayout(
+            title = title,
+            onBack = onBack,
+            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+        ) {
             ErrorHint(onRetry = onRetry)
         }
 
-        detail == null -> DetailStateLayout(title = title, onBack = onBack) {
-            EmptyHint()
-        }
-
-        else -> DetailContent(
+        detail != null -> DetailContent(
             detail = detail,
             state = state,
             onSelectLine = controller::selectLine,
+            onSelectSource = controller::selectSource,
             onPlayEpisode = onPlayEpisode,
             onBack = onBack,
         )
+
+        state.loading -> DetailStateLayout(
+            title = title,
+            onBack = onBack,
+            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+        ) {
+            LoadingHint()
+        }
+
+        else -> DetailStateLayout(
+            title = title,
+            onBack = onBack,
+            header = { SourceSwitcher(state = state, onSelectSource = controller::selectSource) },
+        ) {
+            EmptyHint()
+        }
     }
 }
 
@@ -121,6 +143,7 @@ private fun DetailContent(
     detail: MovieDetail,
     state: DetailUiState,
     onSelectLine: (Int) -> Unit,
+    onSelectSource: (DetailSourceOption) -> Unit,
     onPlayEpisode: (lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -129,14 +152,30 @@ private fun DetailContent(
     val lineIndex = state.selectedLineIndex
     val episodes = selectedLine?.episodes.orEmpty()
     val ranges = episodeRanges(episodes.size)
+    val listState = rememberLazyListState()
+    // 切换播放源后内容整体替换：回到顶部，避免停留在上一源滚动到的位置
+    LaunchedEffect(state.selectedSource?.api, state.selectedVodId) {
+        listState.scrollToItem(0)
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
         item(key = "hero") {
             DetailHero(detail = detail, onBack = onBack)
+        }
+
+        if (state.canSwitchSource) {
+            item(key = "sources") {
+                SourceSwitcher(
+                    state = state,
+                    onSelectSource = onSelectSource,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         }
 
         if (synopsis != null) {
@@ -418,6 +457,60 @@ private fun SynopsisSection(synopsis: String) {
     }
 }
 
+/**
+ * 详情内可切换播放源列表：主源在首位、其后为同片候选（按配置顺序），
+ * 当前选中源以 FilterChip 高亮；横向滚动避免源多时挤压。
+ * 仅主源（无候选）时不渲染，保持单源详情的原布局。
+ */
+@Composable
+private fun SourceSwitcher(
+    state: DetailUiState,
+    onSelectSource: (DetailSourceOption) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!state.canSwitchSource) return
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.detail_source_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            state.sources.forEach { option ->
+                val selected = option.source.api == state.selectedSource?.api &&
+                    option.vodId == state.selectedVodId
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectSource(option) },
+                    label = {
+                        Text(
+                            text = if (option.episodeCount != null) {
+                                stringResource(
+                                    R.string.detail_source_option,
+                                    option.source.name,
+                                    option.episodeCount,
+                                )
+                            } else {
+                                option.source.name
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
 /** 线路 Tab：线路较多时横向滚动，当前线路以主色高亮。 */
 @Composable
 private fun LineTabs(
@@ -602,11 +695,14 @@ private fun EmptyHint() {
     )
 }
 
-/** 加载/失败/空详情的通用布局：保留顶部返回与标题，内容居中。 */
+/**
+ * 加载/失败/空详情的通用布局：保留顶部返回与标题（及可选的播放源切换区），内容居中。
+ */
 @Composable
 private fun DetailStateLayout(
     title: String,
     onBack: () -> Unit,
+    header: @Composable () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -615,6 +711,7 @@ private fun DetailStateLayout(
             .background(MaterialTheme.colorScheme.background),
     ) {
         DetailTopBar(title = title, onBack = onBack)
+        header()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
