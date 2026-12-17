@@ -3,7 +3,5 @@
     <!-- 暗色影院风：启动窗口也用暗色，避免冷启动白闪。 -->
     <style name="Theme.FreeTV" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorBackground">@color/cinema_black</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

@@ -1,7 +1,9 @@
 package com.github.shirorikka.freetv.data.source
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 /**
@@ -24,16 +26,11 @@ class SourceApiTest {
     }
 
     @Test
-    fun fetchFailsForUrlWithoutScriptedResponse() = runTest {
+    fun fetchFailsForUrlWithoutScriptedResponse() {
         val sourceApi = ScriptedSourceApi(responses = emptyMap())
 
-        var thrown: Throwable? = null
-        try {
-            sourceApi.fetch("https://unknown.example/api.php/provide/vod")
-        } catch (e: Throwable) {
-            thrown = e
+        assertThrows(ScriptedSourceApi.UnknownUrlException::class.java) {
+            runBlocking { sourceApi.fetch("https://unknown.example/api.php/provide/vod") }
         }
-
-        assertEquals(true, thrown is ScriptedSourceApi.UnknownUrlException)
     }
 }
