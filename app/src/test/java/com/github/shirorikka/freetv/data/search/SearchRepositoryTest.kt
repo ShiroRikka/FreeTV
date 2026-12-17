@@ -2,6 +2,7 @@ package com.github.shirorikka.freetv.data.search
 
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.source.ScriptedSourceApi
+import com.github.shirorikka.freetv.data.source.SourceApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -15,12 +16,20 @@ import org.junit.Test
  * [SearchRepository] 的 seam 测试：唯一测试边界是 [ScriptedSourceApi]（经
  * [com.github.shirorikka.freetv.data.source.SourceApi] 接口），fake 模拟
  * 404/超时/脏 JSON/正常响应混合，断言聚合行为本身。
+ *
+ * 主契约为 `?ac=videolist&wd=<编码关键词>&pg=1`；主响应为空列表或不可解析时
+ * 回退旧 `?wd=<编码关键词>` 契约（预期 URL 按实测协议直接给出，不复用生产代码）。
  */
 class SearchRepositoryTest {
 
     private val sourceA = PlaySource(name = "源A", api = "https://a.example/api.php/provide/vod", detail = null)
     private val sourceB = PlaySource(name = "源B", api = "https://b.example/api.php/provide/vod", detail = null)
     private val sourceC = PlaySource(name = "源C", api = "https://c.example/api.php/provide/vod", detail = null)
+
+    private fun primaryUrl(api: String, encodedKeyword: String) =
+        "$api?ac=videolist&wd=$encodedKeyword&pg=1"
+
+    private fun legacyUrl(api: String, encodedKeyword: String) = "$api?wd=$encodedKeyword"
 
     private fun searchResponse(vararg names: String): String {
         val list = names.joinToString(",") { """{"vod_name":"$it","vod_pic":"https://pic.example/$it.jpg"}""" }
@@ -31,12 +40,12 @@ class SearchRepositoryTest {
     fun queriesAllSourcesConcurrentlyAndAggregatesResultsGroupedBySource() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=matrix" to searchResponse("matrix"),
-                "${sourceB.api}?wd=matrix" to searchResponse("matrix2", "matrix3"),
+                primaryUrl(sourceA.api, "matrix") to searchResponse("matrix"),
+                primaryUrl(sourceB.api, "matrix") to searchResponse("matrix2", "matrix3"),
             ),
             delaysMillis = mapOf(
-                "${sourceA.api}?wd=matrix" to 30,
-                "${sourceB.api}?wd=matrix" to 30,
+                primaryUrl(sourceA.api, "matrix") to 30,
+                primaryUrl(sourceB.api, "matrix") to 30,
             ),
         )
         val repository = SearchRepository(api)
@@ -63,10 +72,12 @@ class SearchRepositoryTest {
     fun emitsSnapshotsWithRisingProgressAsSourcesReturn() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=x" to searchResponse("慢源影片"),
-                "${sourceB.api}?wd=x" to searchResponse(),
+                primaryUrl(sourceA.api, "x") to searchResponse("慢源影片"),
+                primaryUrl(sourceB.api, "x") to searchResponse(),
+                // 主契约空列表会回退旧契约；旧契约也空则成功空结果
+                legacyUrl(sourceB.api, "x") to searchResponse(),
             ),
-            delaysMillis = mapOf("${sourceB.api}?wd=x" to 10),
+            delaysMillis = mapOf(primaryUrl(sourceB.api, "x") to 10),
         )
         val repository = SearchRepository(api)
 
@@ -75,16 +86,17 @@ class SearchRepositoryTest {
         val progress = snapshots.map { it.completed }
         assertEquals(progress.sorted(), progress) // 进度单调不减
         assertTrue(snapshots.last().finished)
+        assertTrue(snapshots.last().groups.all { !it.failed })
     }
 
     @Test
     fun intermediateSnapshotsArriveWhileSlowSourceIsStillInFlight() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=x" to searchResponse("快源影片"),
-                "${sourceB.api}?wd=x" to searchResponse("慢源影片"),
+                primaryUrl(sourceA.api, "x") to searchResponse("快源影片"),
+                primaryUrl(sourceB.api, "x") to searchResponse("慢源影片"),
             ),
-            delaysMillis = mapOf("${sourceB.api}?wd=x" to 30_000L),
+            delaysMillis = mapOf(primaryUrl(sourceB.api, "x") to 30_000L),
         )
         val repository = SearchRepository(api, timeoutMillis = 8_000L)
 
@@ -110,11 +122,11 @@ class SearchRepositoryTest {
     fun singleSourceFailureDoesNotBlockOthers() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=x" to searchResponse("正常影片"),
-                "${sourceC.api}?wd=x" to "这不是 JSON{{{",
+                primaryUrl(sourceA.api, "x") to searchResponse("正常影片"),
+                primaryUrl(sourceC.api, "x") to "这不是 JSON{{{",
             ),
             failures = mapOf(
-                sourceB.api to java.io.IOException("HTTP 404 for ${sourceB.api}"),
+                primaryUrl(sourceB.api, "x") to java.io.IOException("HTTP 404 for ${sourceB.api}"),
             ),
         )
         val repository = SearchRepository(api)
@@ -140,9 +152,10 @@ class SearchRepositoryTest {
     fun slowSourceTimesOutWithoutBlockingOthers() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceB.api}?wd=x" to searchResponse("快源影片"),
+                primaryUrl(sourceB.api, "x") to searchResponse("快源影片"),
+                legacyUrl(sourceA.api, "x") to searchResponse("不应被回退请求的影片"),
             ),
-            delaysMillis = mapOf("${sourceA.api}?wd=x" to 30_000L),
+            delaysMillis = mapOf(primaryUrl(sourceA.api, "x") to 30_000L),
         )
         val repository = SearchRepository(api, timeoutMillis = 8_000L)
 
@@ -153,14 +166,18 @@ class SearchRepositoryTest {
         val byName = final.groups.associateBy { it.source.name }
         assertTrue(byName.getValue("源A").failed) // 超时 = 该源失败
         assertEquals(listOf("快源影片"), byName.getValue("源B").movies.map { it.title })
+        // 主契约超时是传输失败，不应再回退旧契约
+        assertFalse(api.fetchedUrls.contains(legacyUrl(sourceA.api, "x")))
     }
 
     @Test
     fun allSourcesWithoutResultsYieldsEmptyAggregateNotError() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=x" to """{"code":1,"msg":"没有任何结果","list":[]}""",
-                "${sourceB.api}?wd=x" to """{"code":1,"list":[]}""",
+                primaryUrl(sourceA.api, "x") to """{"code":1,"msg":"没有任何结果","list":[]}""",
+                legacyUrl(sourceA.api, "x") to """{"code":1,"msg":"没有任何结果","list":[]}""",
+                primaryUrl(sourceB.api, "x") to """{"code":1,"list":[]}""",
+                legacyUrl(sourceB.api, "x") to """{"code":1,"list":[]}""",
             ),
         )
         val repository = SearchRepository(api)
@@ -177,7 +194,7 @@ class SearchRepositoryTest {
     fun dirtyFieldsAreSkippedButGoodEntriesSurvive() = runTest {
         val dirty = """{"code":1,"list":[{"vod_name":"缺封面影片"},{"no_name":1},"字符串条目",{"vod_name":"  "},{"vod_name":"完整影片","vod_pic":"https://pic.example/x.jpg"}]}"""
         val api = ScriptedSourceApi(
-            responses = mapOf("${sourceA.api}?wd=x" to dirty),
+            responses = mapOf(primaryUrl(sourceA.api, "x") to dirty),
         )
         val repository = SearchRepository(api)
 
@@ -196,13 +213,16 @@ class SearchRepositoryTest {
         // URLEncoder.encode("a&b#c", "UTF-8") == "a%26b%23c"（独立推导的预期值）：
         // & 不能注入额外参数，# 不能截断 URL
         val api = ScriptedSourceApi(
-            responses = mapOf("${sourceA.api}?wd=a%26b%23c" to searchResponse("影片")),
+            responses = mapOf(primaryUrl(sourceA.api, "a%26b%23c") to searchResponse("影片")),
         )
         val repository = SearchRepository(api)
 
         repository.search(listOf(sourceA), "a&b#c").toList()
 
-        assertEquals(listOf("${sourceA.api}?wd=a%26b%23c"), api.fetchedUrls)
+        assertEquals(
+            listOf("${sourceA.api}?ac=videolist&wd=a%26b%23c&pg=1"),
+            api.fetchedUrls,
+        )
     }
 
     @Test
@@ -217,5 +237,167 @@ class SearchRepositoryTest {
 
         val noSources = repository.search(emptyList(), "x").toList().last()
         assertTrue(noSources.finished)
+    }
+
+    @Test
+    fun fallsBackToLegacyWdContractWhenPrimaryReturnsEmptyList() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(sourceA.api, "x") to """{"code":1,"msg":"数据列表","page":"1","total":0,"list":[]}""",
+                legacyUrl(sourceA.api, "x") to searchResponse("旧契约影片"),
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(sourceA), "x").toList().last()
+
+        val group = final.groups.single()
+        assertFalse(group.failed)
+        assertEquals(listOf("旧契约影片"), group.movies.map { it.title })
+        assertEquals(
+            listOf(
+                "${sourceA.api}?ac=videolist&wd=x&pg=1",
+                "${sourceA.api}?wd=x",
+            ),
+            api.fetchedUrls,
+        )
+    }
+
+    @Test
+    fun fallsBackToLegacyWdContractWhenPrimaryResponseIsUnparseable() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(sourceA.api, "x") to "<html><body>System Error</body></html>",
+                legacyUrl(sourceA.api, "x") to searchResponse("旧契约影片"),
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(sourceA), "x").toList().last()
+
+        val group = final.groups.single()
+        assertFalse(group.failed)
+        assertEquals(listOf("旧契约影片"), group.movies.map { it.title })
+        assertEquals(
+            listOf(
+                "${sourceA.api}?ac=videolist&wd=x&pg=1",
+                "${sourceA.api}?wd=x",
+            ),
+            api.fetchedUrls,
+        )
+    }
+
+    @Test
+    fun marksSourceFailedWhenFallbackIsAlsoUnparseable() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(sourceA.api, "x") to "不是 JSON{{{",
+                legacyUrl(sourceA.api, "x") to "仍然不是 JSON{{{",
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(sourceA), "x").toList().last()
+
+        val group = final.groups.single()
+        assertTrue(group.failed)
+        assertTrue(group.movies.isEmpty())
+        assertEquals(
+            listOf(
+                "${sourceA.api}?ac=videolist&wd=x&pg=1",
+                "${sourceA.api}?wd=x",
+            ),
+            api.fetchedUrls,
+        )
+    }
+
+    @Test
+    fun legacyEmptyResultIsSuccessNotFailure() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                primaryUrl(sourceA.api, "x") to """{"code":1,"list":[]}""",
+                legacyUrl(sourceA.api, "x") to """{"code":1,"list":[]}""",
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(sourceA), "x").toList().last()
+
+        val group = final.groups.single()
+        assertFalse(group.failed)
+        assertTrue(group.movies.isEmpty())
+        assertEquals(2, api.fetchedUrls.size)
+    }
+
+    @Test
+    fun networkFailureOnPrimaryDoesNotFallBackToLegacyContract() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                legacyUrl(sourceA.api, "x") to searchResponse("不应被请求的影片"),
+            ),
+            failures = mapOf(
+                primaryUrl(sourceA.api, "x") to java.io.IOException("HTTP 403"),
+            ),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(sourceA), "x").toList().last()
+
+        val group = final.groups.single()
+        assertTrue(group.failed)
+        assertTrue(group.movies.isEmpty())
+        assertEquals(listOf("${sourceA.api}?ac=videolist&wd=x&pg=1"), api.fetchedUrls)
+    }
+
+    @Test
+    fun packagedProxySourceSendsParamsEncodedInsideInnerUrl() = runTest {
+        val packaged = PlaySource(
+            name = "打包源",
+            api = "https://pz.v88.qzz.io/?url=https://api.apibdzy.com/api.php/provide/vod",
+            detail = null,
+        )
+        val expectedUrl =
+            "https://pz.v88.qzz.io/?url=" +
+                "https%3A%2F%2Fapi.apibdzy.com%2Fapi.php%2Fprovide%2Fvod" +
+                "%3Fac%3Dvideolist%26wd%3D%25E5%2587%25A1%25E4%25BA%25BA%26pg%3D1"
+        val api = ScriptedSourceApi(
+            responses = mapOf(expectedUrl to searchResponse("凡人修仙传")),
+        )
+        val repository = SearchRepository(api)
+
+        val final = repository.search(listOf(packaged), "凡人").toList().last()
+
+        val group = final.groups.single()
+        assertFalse(group.failed)
+        assertEquals(listOf("凡人修仙传"), group.movies.map { it.title })
+        assertEquals(listOf(expectedUrl), api.fetchedUrls)
+    }
+
+    @Test
+    fun cancellationPropagatesToInFlightSourcesWithoutEmittingFailureSnapshots() = runTest {
+        var inFlightCancelled = false
+        val suspendingApi = object : SourceApi {
+            override suspend fun fetch(url: String): String {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    inFlightCancelled = true
+                }
+            }
+        }
+        val repository = SearchRepository(suspendingApi)
+        val snapshots = mutableListOf<SearchAggregate>()
+        val job = launch {
+            repository.search(listOf(sourceA, sourceB), "x").collect { snapshots += it }
+        }
+        runCurrent()
+        assertEquals(1, snapshots.size) // 只有初始进度快照，尚无源返回
+
+        job.cancel()
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertTrue(inFlightCancelled) // 取消传播到在途请求，而不是被吞掉或等超时
+        assertEquals(1, snapshots.size) // 取消不折算成"源失败"快照
     }
 }
