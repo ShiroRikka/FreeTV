@@ -88,6 +88,9 @@
     <string name="player_settings">设置</string>
     <string name="player_settings_title">播放设置</string>
     <string name="player_progress_desc">播放进度</string>
+    <string name="player_gesture_seek">%1$s / %2$s</string>
+    <string name="player_gesture_brightness">亮度 %1$d%%</string>
+    <string name="player_gesture_volume">音量 %1$d%%</string>
 
     <string name="cast_title">投屏</string>
     <string name="cast_sheet_title">选择投屏设备</string>

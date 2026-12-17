@@ -13,7 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,11 +48,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -74,10 +80,14 @@ import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.cast.CastMode
 import com.github.shirorikka.freetv.ui.cast.CastUiState
 import com.github.shirorikka.freetv.ui.player.PlayerController
+import com.github.shirorikka.freetv.ui.player.PlayerGestureHud
+import com.github.shirorikka.freetv.ui.player.PlayerGestureLogic
+import com.github.shirorikka.freetv.ui.player.PlayerGestureMode
 import com.github.shirorikka.freetv.ui.player.PlayerLogic
 import com.github.shirorikka.freetv.ui.player.PlayerUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 播放页：全屏沉浸式 ExoPlayer 画面 + 自绘 Compose 控制层。
@@ -86,6 +96,9 @@ import kotlinx.coroutines.isActive
  *   自绘控制层完成：播放/暂停、进度条拖动、倍速菜单（0.5X–2X，偏好持久化）、
  *   锁定/解锁、全屏横竖屏切换、投屏与设置入口；
  * - 单击画面显隐控制层，播放中 3.5 秒无操作自动隐藏；播放期间屏幕常亮；
+ * - 画面手势：水平拖动预览目标时间、松手 seek；左半屏垂直拖动调亮度、
+ *   右半屏垂直拖动调音量，拖动时居中显示手势提示（HUD）；手势层位于控制层
+ *   之下，不与按钮/进度条抢触摸；锁定或失败覆盖层激活时全部手势禁用；
  * - 播放失败（403/超时/解码错误）时显示错误 + 一键"重试并切换线路"，
  *   全部线路失败时显示明确失败提示并提供返回按钮，行为与既有逻辑一致；
  * - 顶栏"投屏"打开投屏面板（[CastPanel] / [CastStatusBar]），流程与既有投屏一致；
@@ -181,17 +194,18 @@ fun PlayerScreen(
             ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
     }
     var brightness by remember(activity) {
-        mutableFloatStateOf(
-            if (originalBrightness < 0f) DEFAULT_BRIGHTNESS else originalBrightness,
-        )
+        mutableFloatStateOf(PlayerGestureLogic.initialBrightness(originalBrightness))
     }
-    // 只在用户真正拖动过滑杆后才写窗口，避免进入页面就改动屏幕亮度
+    // 只在用户真正拖动过滑杆/手势后才写窗口，避免进入页面就改动屏幕亮度
     var brightnessTouched by remember(activity) { mutableStateOf(false) }
     LaunchedEffect(brightness, brightnessTouched) {
         if (!brightnessTouched) return@LaunchedEffect
         val window = activity?.window ?: return@LaunchedEffect
         val attributes = window.attributes
-        attributes.screenBrightness = brightness.coerceIn(MIN_BRIGHTNESS, 1f)
+        attributes.screenBrightness = brightness.coerceIn(
+            PlayerGestureLogic.MIN_BRIGHTNESS,
+            PlayerGestureLogic.MAX_BRIGHTNESS,
+        )
         window.attributes = attributes
     }
     // 离开播放页恢复进入前的亮度设置（可能是"跟随系统"）
@@ -209,12 +223,22 @@ fun PlayerScreen(
     var speedMenuOpen by remember { mutableStateOf(false) }
     var settingsVisible by remember { mutableStateOf(false) }
     var seekingPositionMs by remember { mutableStateOf<Long?>(null) }
+    // 手势 HUD：拖动期间显示；松手后短暂停留再消失（换新交互时以 token 作废旧计时）
+    var gestureHud by remember { mutableStateOf<PlayerGestureHud?>(null) }
+    var gestureHudToken by remember { mutableIntStateOf(0) }
+    val gestureScope = rememberCoroutineScope()
     // 每次交互递增：重置自动隐藏计时并显示控制层
     var interactionTick by remember { mutableIntStateOf(0) }
     val touch: () -> Unit = {
         interactionTick++
         controller.onUserInteraction()
     }
+    // 手势层仅在允许手势且无面板遮挡时挂载；锁定/出错/全部线路失败时整层移除，
+    // 保证仅解锁按钮、返回与覆盖层按钮可点。
+    val gesturesEnabled = PlayerGestureLogic.gesturesAllowed(state) &&
+        !settingsVisible &&
+        !speedMenuOpen &&
+        !(cast.visible && cast.sheetVisible)
 
     // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、菜单未展开时）
     LaunchedEffect(
@@ -227,6 +251,7 @@ fun PlayerScreen(
         speedMenuOpen,
         settingsVisible,
         interactionTick,
+        gestureHud,
     ) {
         val shouldAutoHide = state.controlsVisible &&
             state.isPlaying &&
@@ -235,7 +260,8 @@ fun PlayerScreen(
             !state.allLinesFailed &&
             !cast.sheetVisible &&
             !speedMenuOpen &&
-            !settingsVisible
+            !settingsVisible &&
+            gestureHud == null
         if (!shouldAutoHide) return@LaunchedEffect
         delay(CONTROLS_AUTO_HIDE_MILLIS)
         speedMenuOpen = false
@@ -262,21 +288,143 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 单击画面显隐控制层（位于控件之下，不遮挡按钮/滑杆/面板）
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    if (state.showError || state.allLinesFailed) return@clickable
-                    speedMenuOpen = false
-                    settingsVisible = false
-                    interactionTick++
-                    controller.toggleControls()
-                },
-        )
+        // 画面手势层：位于视频之上、控制层之下（控制层按钮/滑杆先命中并消费触摸，
+        // 不会穿透到这里）。单击显隐控制层；水平拖动 seek 预览、松手 seek；
+        // 左半屏垂直调亮度、右半屏垂直调音量。锁定/出错/面板展开时整层不挂载。
+        if (gesturesEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        try {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val widthPx = size.width.toFloat()
+                                val heightPx = size.height.toFloat()
+                                if (widthPx <= 0f || heightPx <= 0f) return@awaitEachGesture
+                                val slop = viewConfiguration.touchSlop
+
+                                var traveled = Offset.Zero
+                                var mode: PlayerGestureMode? = null
+                                var finishedNormally = false
+
+                                var seekStartPositionMs = 0L
+                                var seekDurationMs = 0L
+                                var seekTargetMs = 0L
+                                var brightnessStart = 0f
+                                var volumeStart = 0f
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    val stateNow = controller.state.value
+                                    // 按住期间被锁定/进入失败态：放弃手势，不 seek 也不当点击
+                                    if (!PlayerGestureLogic.gesturesAllowed(stateNow)) break
+
+                                    if (!change.pressed) {
+                                        if (mode == null) {
+                                            // 未越过阈值松手 = 单击画面，切换控制层显隐
+                                            if (!change.isConsumed) {
+                                                speedMenuOpen = false
+                                                settingsVisible = false
+                                                interactionTick++
+                                                controller.toggleControls()
+                                            }
+                                        } else {
+                                            if (mode == PlayerGestureMode.SEEK) controller.seekTo(seekTargetMs)
+                                            change.consume()
+                                            finishedNormally = true
+                                        }
+                                        break
+                                    }
+                                    if (change.isConsumed) break
+
+                                    val delta = change.positionChange()
+                                    traveled += delta
+
+                                    if (mode == null) {
+                                        val classified = PlayerGestureLogic.classifyDrag(
+                                            dx = traveled.x,
+                                            dy = traveled.y,
+                                            startX = down.position.x,
+                                            width = widthPx,
+                                            touchSlop = slop,
+                                        )
+                                        if (classified != null) {
+                                            mode = classified
+                                            gestureHudToken++
+                                            when (classified) {
+                                                PlayerGestureMode.SEEK -> {
+                                                    seekStartPositionMs = stateNow.positionMs
+                                                    seekDurationMs = stateNow.durationMs
+                                                    seekTargetMs = seekStartPositionMs
+                                                }
+                                                PlayerGestureMode.BRIGHTNESS -> brightnessStart = brightness
+                                                PlayerGestureMode.VOLUME -> volumeStart = volume
+                                            }
+                                        }
+                                    }
+
+                                    when (mode) {
+                                        null -> Unit
+                                        PlayerGestureMode.SEEK -> {
+                                            change.consume()
+                                            seekTargetMs = PlayerGestureLogic.seekTargetMs(
+                                                startPositionMs = seekStartPositionMs,
+                                                dragDxPx = traveled.x,
+                                                widthPx = widthPx,
+                                                durationMs = seekDurationMs,
+                                            )
+                                            gestureHud = PlayerGestureHud.Seek(seekTargetMs, seekDurationMs)
+                                        }
+                                        PlayerGestureMode.BRIGHTNESS -> {
+                                            change.consume()
+                                            val adjusted = PlayerGestureLogic.adjustBrightness(
+                                                start = brightnessStart,
+                                                dragDyPx = traveled.y,
+                                                heightPx = heightPx,
+                                            )
+                                            brightness = adjusted
+                                            brightnessTouched = true
+                                            gestureHud = PlayerGestureHud.Brightness(
+                                                PlayerGestureLogic.brightnessPercent(adjusted),
+                                            )
+                                        }
+                                        PlayerGestureMode.VOLUME -> {
+                                            change.consume()
+                                            val adjusted = PlayerGestureLogic.adjustVolume(
+                                                start = volumeStart,
+                                                dragDyPx = traveled.y,
+                                                heightPx = heightPx,
+                                            )
+                                            volume = adjusted
+                                            gestureHud = PlayerGestureHud.Volume(
+                                                PlayerGestureLogic.volumePercent(adjusted),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (mode != null) {
+                                    if (finishedNormally) {
+                                        val token = ++gestureHudToken
+                                        gestureScope.launch {
+                                            delay(GESTURE_HUD_LINGER_MILLIS)
+                                            if (token == gestureHudToken) gestureHud = null
+                                        }
+                                    } else {
+                                        gestureHudToken++
+                                        gestureHud = null
+                                    }
+                                }
+                            }
+                        } finally {
+                            // 组合销毁/手势层卸载（如中途锁定）时清掉残留提示
+                            gestureHud = null
+                        }
+                    },
+            )
+        }
 
         // 缓冲指示（自定义控制层里显示，替代 PlayerView 内置缓冲圈）
         if (state.buffering && !state.showError && !state.allLinesFailed && !state.locked) {
@@ -444,6 +592,14 @@ fun PlayerScreen(
             )
         }
 
+        // 手势提示：画面中央胶囊，拖动时实时更新，松手后短暂保留再消失
+        gestureHud?.let { hud ->
+            PlayerGestureHudPill(
+                hud = hud,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+
         // 播放失败/全部线路失败的覆盖层始终位于最上层，按钮可点击且文案与既有行为一致
         when {
             // 全部线路失败：明确失败提示，用户不会困在错误页
@@ -606,6 +762,40 @@ private fun PlayerBottomBar(
                 Text(text = stringResource(R.string.player_lock), color = Color.White)
             }
         }
+    }
+}
+
+/** 手势提示胶囊：seek 显示目标时间/总时长，亮度/音量显示百分比。 */
+@Composable
+private fun PlayerGestureHudPill(
+    hud: PlayerGestureHud,
+    modifier: Modifier = Modifier,
+) {
+    val text = when (hud) {
+        is PlayerGestureHud.Seek -> if (hud.durationMs > 0L) {
+            stringResource(
+                R.string.player_gesture_seek,
+                PlayerLogic.formatTime(hud.targetMs),
+                PlayerLogic.formatTime(hud.durationMs),
+            )
+        } else {
+            PlayerLogic.formatTime(hud.targetMs)
+        }
+        is PlayerGestureHud.Brightness -> stringResource(R.string.player_gesture_brightness, hud.percent)
+        is PlayerGestureHud.Volume -> stringResource(R.string.player_gesture_volume, hud.percent)
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(24.dp),
+        color = OVERLAY_PANEL_COLOR,
+        contentColor = Color.White,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+        )
     }
 }
 
@@ -962,9 +1152,9 @@ private fun AdjusterPanel(
             color = Color.White,
         )
         Slider(
-            value = brightness.coerceAtLeast(MIN_BRIGHTNESS),
+            value = brightness.coerceIn(PlayerGestureLogic.MIN_BRIGHTNESS, PlayerGestureLogic.MAX_BRIGHTNESS),
             onValueChange = onBrightnessChange,
-            valueRange = MIN_BRIGHTNESS..1f,
+            valueRange = PlayerGestureLogic.MIN_BRIGHTNESS..PlayerGestureLogic.MAX_BRIGHTNESS,
         )
     }
 }
@@ -979,11 +1169,8 @@ private fun Modifier.card(horizontal: androidx.compose.ui.unit.Dp, vertical: and
         .background(MaterialTheme.colorScheme.surface)
         .padding(16.dp)
 
-/** 屏幕亮度最低不透全黑，保留可见性。 */
-private const val MIN_BRIGHTNESS = 0.05f
-
-/** 系统未设置亮度覆盖时的滑杆初始值。 */
-private const val DEFAULT_BRIGHTNESS = 1f
+/** 手势松手后提示胶囊停留时长，让用户看清最终值再消失。 */
+private const val GESTURE_HUD_LINGER_MILLIS = 600L
 
 /** 控制层顶部/底部栏的半透明底色。 */
 private val OVERLAY_BAR_COLOR = Color(0xB3000000)
