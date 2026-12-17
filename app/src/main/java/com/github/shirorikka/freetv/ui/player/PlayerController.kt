@@ -3,47 +3,28 @@ package com.github.shirorikka.freetv.ui.player
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import com.github.shirorikka.freetv.data.cast.CastDevice
-import com.github.shirorikka.freetv.data.cast.DlnaCastApi
 import com.github.shirorikka.freetv.data.detail.PlayLine
-import com.github.shirorikka.freetv.ui.cast.CastLogic
-import com.github.shirorikka.freetv.ui.cast.CastUiState
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import com.github.shirorikka.freetv.ui.cast.CastController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 /**
  * 播放页状态持有者：持有 [PlayerUiState]，把"播放失败"与"重试并切换线路"
  * 两个事件翻译成 [PlayerLogic] 的状态变化，并驱动 ExoPlayer 换源。
  *
- * 同时持有播放页的 **投屏** 状态 [cast]：把"打开投屏面板 / 选择设备 / 停止投屏"
- * 翻译成 [CastLogic] 的状态变化并调用 [DlnaCastApi]。
+ * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
+ * 本类只负责在正确时机通知"播的内容换了"。
  *
  * ExoPlayer 的具体实例由 UI 层创建（需要 Context），本类只通过 [attach]/
  * [release] 观察其错误事件，因此可以在 JVM 上单测状态机本身。
  */
 class PlayerController(
-    private val castApi: DlnaCastApi,
-    private val castDiscoveryTimeoutMillis: Long = DEFAULT_CAST_DISCOVERY_TIMEOUT_MILLIS,
-    // 投屏请求不该随离开播放页而中断：默认与进程同生命周期，测试可注入
-    private val castScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val castController: CastController,
 ) {
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
-
-    private val _cast = MutableStateFlow(CastUiState())
-    val cast: StateFlow<CastUiState> = _cast.asStateFlow()
-
-    private var discoverJob: Job? = null
-    private var castJob: Job? = null
 
     private var player: Player? = null
     private var lastMediaUrl: String? = null
@@ -66,7 +47,7 @@ class PlayerController(
             onLine.copy(episodeIndex = null),
             episodeIndex,
         )
-        syncCastMedia()
+        notifyCastMedia()
         loadCurrent()
     }
 
@@ -109,94 +90,8 @@ class PlayerController(
             return
         }
         // 切换线路后地址必然变化；若目标地址与上次相同则强制重建（重试语义）
-        syncCastMedia()
+        notifyCastMedia()
         loadCurrent(reload = true)
-    }
-
-    /** 用户点开投屏入口：展开面板并发现局域网设备。 */
-    fun openCast() {
-        _cast.update { CastLogic.open(it, _state.value.currentEpisode?.url, castTitle()) }
-        discoverDevices()
-    }
-
-    /** 关闭投屏面板：已投出的电视继续播放。 */
-    fun closeCast() {
-        discoverJob?.cancel()
-        _cast.update { CastLogic.close(it) }
-    }
-
-    /** 面板里的"重新搜索"：重新发现设备。 */
-    fun rediscoverCastDevices() {
-        _cast.update { CastLogic.open(it, _state.value.currentEpisode?.url, castTitle()) }
-        discoverDevices()
-    }
-
-    /** 选择一台设备投出当前集的地址。 */
-    fun castTo(device: CastDevice) {
-        val url = _cast.value.mediaUrl ?: return
-        val title = _cast.value.title
-        castJob?.cancel()
-        _cast.update { CastLogic.castStarted(it, device) }
-        castJob = castScope.launch {
-            val accepted = try {
-                castApi.cast(device, url, title)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Exception) {
-                false // 网络异常按"设备没接受"处理，不崩到 UI
-            }
-            _cast.update { state ->
-                if (accepted) CastLogic.castSucceeded(state, device) else CastLogic.castFailed(state)
-            }
-        }
-    }
-
-    /** 停止投屏：清空设备与地址。 */
-    fun stopCast() {
-        castJob?.cancel()
-        _cast.update { CastLogic.stop(it) }
-        castScope.launch {
-            try {
-                castApi.stop()
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Exception) {
-                // 停止投屏失败不影响本地状态：电视可能已离线
-            }
-        }
-    }
-
-    private fun discoverDevices() {
-        if (!_cast.value.canCast) return
-        discoverJob?.cancel()
-        discoverJob = castScope.launch {
-            val devices = try {
-                castApi.discover(castDiscoveryTimeoutMillis)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Exception) {
-                _cast.update { CastLogic.discoveryFailed(it) }
-                return@launch
-            }
-            _cast.update { CastLogic.discovered(it, devices) }
-        }
-    }
-
-    /**
-     * 线路/集变化后同步投屏面板的媒体信息：电视上放的是旧线路地址时，
-     * [CastUiState.needsRecast] 置真，提示用户重新投屏（见 GLOSSARY.md「直投」）。
-     */
-    private fun syncCastMedia() {
-        _cast.update {
-            CastLogic.mediaChanged(it, _state.value.currentEpisode?.url, castTitle())
-        }
-    }
-
-    /** 电视上显示的媒体名：集名 + 线路名，便于在电视端区分线路。 */
-    private fun castTitle(): String? {
-        val episode = _state.value.currentEpisode?.name ?: return null
-        val line = _state.value.currentLineName ?: return episode
-        return "$episode · $line"
     }
 
     /**
@@ -223,8 +118,18 @@ class PlayerController(
         target.playWhenReady = true
     }
 
-    private companion object {
-        /** 设备发现等待时长：局域网 SSDP 通常 1-2 秒就有回应，给足 5 秒余量。 */
-        const val DEFAULT_CAST_DISCOVERY_TIMEOUT_MILLIS = 5_000L
+    /**
+     * 告诉投屏控制器"播的内容换了"。投屏控制器据此判断已投出的地址是否过期
+     * （[com.github.shirorikka.freetv.ui.cast.CastUiState.needsRecast]）。
+     */
+    private fun notifyCastMedia() {
+        castController.onMediaChanged(_state.value.currentEpisode?.url, castTitle())
+    }
+
+    /** 电视上显示的媒体名：集名 + 线路名，便于在电视端区分线路。 */
+    private fun castTitle(): String? {
+        val episode = _state.value.currentEpisode?.name ?: return null
+        val line = _state.value.currentLineName ?: return episode
+        return "$episode · $line"
     }
 }

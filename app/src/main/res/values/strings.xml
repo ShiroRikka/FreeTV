@@ -51,10 +51,9 @@
     <string name="cast_sheet_title">选择投屏设备</string>
     <string name="cast_discovering">正在搜索局域网内的设备…</string>
     <string name="cast_no_devices_title">未发现投屏设备</string>
-    <string name="cast_no_devices_hint">请确认电视已开机、与手机连接同一 Wi-Fi，且电视支持 DLNA 投屏。</string>
-    <string name="cast_discovery_failed_hint">搜索设备失败，请检查网络后重试。</string>
+    <string name="cast_no_devices_hint">请确认电视已开机、与手机连接同一 Wi-Fi，且电视支持投屏。</string>
     <string name="cast_retry_discovery">重新搜索</string>
-    <string name="cast_failed_hint">投屏失败，请改选其他设备或确认电视支持 DLNA。</string>
+    <string name="cast_failed_hint">投屏失败，请改选其他设备或确认电视支持投屏。</string>
     <string name="cast_casting_to">正在投屏到 %1$s…</string>
     <string name="cast_cast_to">投屏到 %1$s</string>
     <string name="cast_status">正在投屏到 %1$s</string>

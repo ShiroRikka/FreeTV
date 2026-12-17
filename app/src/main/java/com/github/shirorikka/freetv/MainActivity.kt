@@ -10,6 +10,7 @@ import com.github.shirorikka.freetv.data.config.SourceConfigRepository
 import com.github.shirorikka.freetv.data.detail.DetailRepository
 import com.github.shirorikka.freetv.data.search.SearchRepository
 import com.github.shirorikka.freetv.data.source.OkHttpSourceApi
+import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
@@ -42,10 +43,11 @@ class MainActivity : ComponentActivity() {
         )
 
         val detailController = DetailController(DetailRepository(sourceApi))
-        // DLNA 控制点（直投）：库生命周期与进程对齐，发现线程与缓存由它持有
-        val castApi = UpnpDlnaCastApi().also { it.init(this) }
+        // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
+        val castApi = UpnpDlnaCastApi(this)
         this.castApi = castApi
-        val playerController = PlayerController(castApi = castApi)
+        val castController = CastController(castApi)
+        val playerController = PlayerController(castController)
 
         setContent {
             FreeTVTheme {
@@ -54,13 +56,15 @@ class MainActivity : ComponentActivity() {
                     searchController = searchController,
                     detailController = detailController,
                     playerController = playerController,
+                    castController = castController,
                 )
             }
         }
     }
 
     override fun onDestroy() {
-        // 释放 SSDP 发现线程与组播锁；电视上的直投不受影响（电视自己拉流）
+        // 释放 SSDP 发现线程与组播锁。旋转屏幕也会走到这里：此时投屏状态随
+        // Activity 一起重建，电视上的直投本身不受影响（电视自己拉流）。
         castApi?.shutdown()
         castApi = null
         super.onDestroy()

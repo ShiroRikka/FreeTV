@@ -21,12 +21,16 @@ data class CastDevice(
  * 投屏的领域层与 DLNA 库之间的唯一边界，与 spec 中 `SourceApi` 同样的用意：
  * 上层只认这个接口，真实实现（UPnPCast）是唯一需要手动验证的部分。
  *
- * 实现可能抛异常（组播被系统拒绝、库未初始化等）；调用方负责把异常翻译成
- * 用户可见的"发现失败/投屏失败"，不要让异常冒到 UI。
+ * 调用方负责吞掉实现可能抛出的异常并翻译成用户可见的状态，不要让异常冒到 UI。
  */
 interface DlnaCastApi {
 
-    /** 搜索局域网内的投屏设备，最多等待 [timeoutMillis] 毫秒；无设备返回空列表。 */
+    /**
+     * 搜索局域网内的投屏设备，最多等待 [timeoutMillis] 毫秒。
+     *
+     * 无设备返回空列表；搜索本身失败（组播被系统拒绝等）在库层面同样表现为
+     * 空列表，无法区分，UI 统一按"未发现设备"引导用户检查局域网。
+     */
     suspend fun discover(timeoutMillis: Long): List<CastDevice>
 
     /**

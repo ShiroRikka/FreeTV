@@ -38,13 +38,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.cast.CastDevice
+import com.github.shirorikka.freetv.ui.cast.ActiveCast
+import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.cast.CastUiState
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.player.PlayerUiState
@@ -57,16 +61,17 @@ import com.github.shirorikka.freetv.ui.player.PlayerUiState
  * - 全部线路失败时显示明确失败提示并提供返回按钮，用户不会困在错误页；
  * - 暂停/进度拖动由 PlayerView 自带控制器提供；音量/亮度为本页自绘滑杆；
  * - 顶栏"投屏"打开直投面板：发现局域网 DLNA 设备、选择后把当前线路地址推给
- *   电视（状态机见 [com.github.shirorikka.freetv.ui.cast.CastLogic]）。
+ *   电视（状态机见 [CastController]）。
  */
-@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     controller: PlayerController,
+    castController: CastController,
     onBack: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
-    val cast by controller.cast.collectAsState()
+    val cast by castController.state.collectAsState()
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
 
@@ -123,7 +128,7 @@ fun PlayerScreen(
         PlayerHeader(
             state = state,
             onBack = onBack,
-            onCast = controller::openCast,
+            onCast = castController::open,
             // 没有可播的集就没有可投的内容，不给出无效入口
             showCast = state.canPlay,
         )
@@ -157,7 +162,7 @@ fun PlayerScreen(
 
         // 投屏面板展开时可能比剩余空间更高：单独放进可滚动区域占满剩余高度，
         // 不把面板塞进视频区（视频区要保持 16:9），也不影响下方滑杆的拖动
-        if (cast.sheetVisible || cast.castConnected) {
+        if (cast.visible) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -167,18 +172,20 @@ fun PlayerScreen(
                 if (cast.sheetVisible) {
                     CastPanel(
                         cast = cast,
-                        onSelect = controller::castTo,
-                        onRediscover = controller::rediscoverCastDevices,
-                        onClose = controller::closeCast,
-                        onStop = controller::stopCast,
+                        onSelect = castController::castTo,
+                        onRediscover = castController::open,
+                        onClose = castController::close,
+                        onStop = castController::stop,
                     )
                 } else {
-                    CastStatusBar(
-                        deviceName = cast.device?.name.orEmpty(),
-                        needsRecast = cast.needsRecast,
-                        onRecast = controller::openCast,
-                        onStop = controller::stopCast,
-                    )
+                    cast.active?.let { active ->
+                        CastStatusBar(
+                            active = active,
+                            needsRecast = cast.needsRecast,
+                            onRecast = castController::open,
+                            onStop = castController::stop,
+                        )
+                    }
                 }
             }
         }
@@ -233,8 +240,8 @@ private fun PlayerHeader(
 }
 
 /**
- * 投屏面板（直投）：发现中 / 发现失败 / 未发现设备 / 设备列表四种状态，
- * 未发现设备时给明确提示而不是空白列表。
+ * 投屏面板（直投）：发现中 / 未发现设备 / 设备列表三种状态。
+ * 未发现设备时给明确提示与重试入口，而不是一个空白列表。
  */
 @Composable
 private fun CastPanel(
@@ -245,12 +252,7 @@ private fun CastPanel(
     onStop: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+        modifier = Modifier.card(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -271,17 +273,6 @@ private fun CastPanel(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-
-            cast.discoveryFailed -> {
-                Text(
-                    text = stringResource(R.string.cast_discovery_failed_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = onRediscover) {
-                    Text(stringResource(R.string.cast_retry_discovery))
-                }
             }
 
             cast.noDevicesFound -> {
@@ -372,22 +363,17 @@ private fun CastDeviceRow(
  */
 @Composable
 private fun CastStatusBar(
-    deviceName: String,
+    active: ActiveCast,
     needsRecast: Boolean,
     onRecast: () -> Unit,
     onStop: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+        modifier = Modifier.card(horizontal = 24.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = stringResource(R.string.cast_status, deviceName),
+            text = stringResource(R.string.cast_status, active.device.name),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -483,12 +469,7 @@ private fun AdjusterPanel(
     onBrightnessChange: (Float) -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(16.dp),
+        modifier = Modifier.card(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
@@ -510,6 +491,15 @@ private fun AdjusterPanel(
         )
     }
 }
+
+/** 播放页侧栏卡片的统一外观：整宽圆角卡片 + surface 背景 + 16dp 内边距。 */
+@Composable
+private fun Modifier.card(horizontal: Dp, vertical: Dp): Modifier = this
+    .fillMaxWidth()
+    .padding(horizontal = horizontal, vertical = vertical)
+    .clip(RoundedCornerShape(8.dp))
+    .background(MaterialTheme.colorScheme.surface)
+    .padding(16.dp)
 
 /** 屏幕亮度最低不透全黑，保留可见性。 */
 private const val MIN_BRIGHTNESS = 0.05f

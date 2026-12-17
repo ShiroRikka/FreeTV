@@ -11,7 +11,7 @@ import org.junit.Test
  * [CastLogic] 的行为测试：投屏面板的设备发现、选择设备投出、未发现设备提示，
  * 以及"切换线路后重新投屏新线路地址"的完整状态机。
  *
- * 票 #6 验收标准的 JVM 覆盖点。真实 DLNA 收发不在自动化测试范围内（见 spec
+ * 直投验收标准的 JVM 覆盖点。真实 DLNA 收发不在自动化测试范围内（见 spec
  * Testing Decisions），这里只断言用户可见的状态变化。
  */
 class CastLogicTest {
@@ -20,6 +20,12 @@ class CastLogicTest {
         id = "uuid:tv-1",
         name = "客厅电视",
         address = "192.168.1.10",
+        isTv = true,
+    )
+    private val bedroomTv = CastDevice(
+        id = "uuid:tv-2",
+        name = "卧室电视",
+        address = "192.168.1.11",
         isTv = true,
     )
     private val speaker = CastDevice(
@@ -31,23 +37,34 @@ class CastLogicTest {
     private val line1Url = "https://a.example/1.m3u8"
     private val line2Url = "https://b.example/1.m3u8"
 
+    /** 已选集后打开面板（生产顺序：PlayerController 先喂媒体，用户再点投屏）。 */
+    private fun withMedia(url: String? = line1Url, title: String? = "第01集 · 线路1") =
+        CastLogic.open(CastLogic.mediaChanged(CastUiState(), url, title))
+
+    private fun casting() = CastLogic.castSucceeded(
+        CastLogic.castStarted(withMedia(), tv),
+        tv,
+        line1Url,
+    )
+
     /** 打开面板：开始发现设备，未发现设备前不显示"没有设备"提示。 */
     @Test
     fun openingPanelStartsDiscovery() {
-        val state = CastLogic.open(CastUiState(), mediaUrl = line1Url, title = "第01集")
+        val state = withMedia()
 
         assertTrue(state.sheetVisible)
+        assertTrue(state.visible)
         assertTrue(state.discovering)
         assertEquals(emptyList<CastDevice>(), state.devices)
         assertFalse(state.noDevicesFound)
         assertTrue(state.canCast)
-        assertEquals("第01集", state.title)
+        assertEquals("第01集 · 线路1", state.title)
     }
 
     /** 没有可播地址（未选集）时不该发起发现，也不该显示"没有设备"。 */
     @Test
     fun openingPanelWithoutMediaDoesNotDiscover() {
-        val state = CastLogic.open(CastUiState(), mediaUrl = null, title = null)
+        val state = withMedia(url = null, title = null)
 
         assertTrue(state.sheetVisible)
         assertFalse(state.discovering)
@@ -55,84 +72,74 @@ class CastLogicTest {
         assertFalse(state.noDevicesFound)
     }
 
-    /** 发现结果按"电视优先"排序，同名时按名称。 */
+    /** 发现结果按设备名排序，避免每次发现的顺序抖动导致列表跳动。 */
     @Test
-    fun discoveredDevicesPutTvsFirst() {
-        val state = CastLogic.discovered(
-            CastLogic.open(CastUiState(), mediaUrl = line1Url, title = null),
-            listOf(speaker, tv),
-        )
+    fun discoveredDevicesAreOrderedByName() {
+        val state = CastLogic.discovered(withMedia(), listOf(bedroomTv, tv))
 
         assertFalse(state.discovering)
-        assertEquals(listOf(tv, speaker), state.devices)
+        assertEquals(listOf(bedroomTv, tv), state.devices)
         assertFalse(state.noDevicesFound)
-        assertFalse(state.discoveryFailed)
     }
 
-    /** 未发现设备：显示明确提示（而非空白），且不是"发现出错"。 */
+    /**
+     * 路由器、媒体服务器等非渲染器设备也会被 SSDP 搜出来：有电视时只列电视，
+     * 免得用户点到必然失败的条目。
+     */
+    @Test
+    fun discoveredDevicesAreFilteredToRenderersWhenPresent() {
+        val state = CastLogic.discovered(withMedia(), listOf(speaker, tv))
+
+        assertEquals(listOf(tv), state.devices)
+        assertFalse(state.noDevicesFound)
+    }
+
+    /** 一台电视都没有时退回全部设备，避免误判"未发现设备"。 */
+    @Test
+    fun fallsBackToAllDevicesWhenNoRendererFound() {
+        val state = CastLogic.discovered(withMedia(), listOf(speaker))
+
+        assertEquals(listOf(speaker), state.devices)
+        assertFalse(state.noDevicesFound)
+    }
+
+    /** 未发现设备：显示明确提示（而非空白）。 */
     @Test
     fun emptyDiscoveryShowsNoDevicesHint() {
-        val state = CastLogic.discovered(
-            CastLogic.open(CastUiState(), mediaUrl = line1Url, title = null),
-            emptyList(),
-        )
+        val state = CastLogic.discovered(withMedia(), emptyList())
 
         assertTrue(state.noDevicesFound)
-        assertFalse(state.discoveryFailed)
-        assertFalse(state.discovering)
-    }
-
-    /** 发现过程本身出错（如组播被系统拒绝）与"没有设备"区分开。 */
-    @Test
-    fun discoveryErrorIsNotReportedAsNoDevices() {
-        val state = CastLogic.discoveryFailed(
-            CastLogic.open(CastUiState(), mediaUrl = line1Url, title = null),
-        )
-
-        assertTrue(state.discoveryFailed)
-        assertFalse(state.noDevicesFound)
         assertFalse(state.discovering)
     }
 
     /** 关闭面板：收起并停止发现，已投出的设备与地址保留。 */
     @Test
     fun closingPanelKeepsCast() {
-        val casting = CastLogic.castSucceeded(
-            CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, "第01集"), tv),
-            tv,
-        )
-
-        val state = CastLogic.close(casting.copy(sheetVisible = true, discovering = true))
+        val state = CastLogic.close(casting().copy(sheetVisible = true, discovering = true))
 
         assertFalse(state.sheetVisible)
         assertFalse(state.discovering)
-        assertEquals(tv, state.device)
-        assertEquals(line1Url, state.castUrl)
+        assertTrue(state.visible) // 已投出 → 仍显示状态条
+        assertEquals(tv, state.active?.device)
+        assertEquals(line1Url, state.active?.url)
+        assertTrue(state.castConnected)
     }
 
     /** 选择设备后投出：面板收起，记录设备与地址，不再提示重新投屏。 */
     @Test
     fun castingToDeviceRecordsUrl() {
-        val started = CastLogic.castStarted(
-            CastLogic.discovered(
-                CastLogic.open(CastUiState(), line1Url, "第01集"),
-                listOf(tv),
-            ),
-            tv,
-        )
+        val started = CastLogic.castStarted(withMedia(), tv)
         assertTrue(started.casting)
         assertEquals(tv, started.castingTo)
-        assertNull(started.device)
         assertFalse(started.castConnected)
 
-        val state = CastLogic.castSucceeded(started, tv)
+        val state = CastLogic.castSucceeded(started, tv, line1Url)
 
         assertFalse(state.casting)
+        assertNull(state.castingTo)
         assertFalse(state.sheetVisible)
         assertFalse(state.castFailed)
-        assertNull(state.castingTo)
-        assertEquals(tv, state.device)
-        assertEquals(line1Url, state.castUrl)
+        assertEquals(ActiveCast(tv, line1Url), state.active)
         assertTrue(state.castConnected)
         assertFalse(state.needsRecast)
     }
@@ -140,84 +147,76 @@ class CastLogicTest {
     /** 设备拒绝投屏：面板保留并提示失败，不假装投出成功。 */
     @Test
     fun castFailureIsReported() {
-        val state = CastLogic.castFailed(
-            CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, null), tv),
-        )
+        val state = CastLogic.castFailed(CastLogic.castStarted(withMedia(), tv))
 
         assertFalse(state.casting)
+        assertNull(state.castingTo)
         assertTrue(state.castFailed)
         assertTrue(state.sheetVisible)
-        assertNull(state.castingTo)
-        assertNull(state.device)
-        assertNull(state.castUrl)
+        assertNull(state.active)
         assertFalse(state.castConnected)
     }
 
     /** 切换线路：已投出的地址变旧，提示需要重新投屏。 */
     @Test
     fun switchingLineMarksCastStale() {
-        val casting = CastLogic.castSucceeded(
-            CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, "第01集"), tv),
+        val state = CastLogic.mediaChanged(casting(), line2Url, "第01集 · 线路2")
+
+        assertTrue(state.needsRecast)
+        assertEquals(tv, state.active?.device)
+        assertEquals(line1Url, state.active?.url)
+        assertEquals(line2Url, state.mediaUrl)
+    }
+
+    /**
+     * 投屏请求期间用户就切了线路：记录的是**实际推送的**旧地址，
+     * 因此仍需提示重新投屏（否则会误以为电视已在放新线路）。
+     */
+    @Test
+    fun castCompletingAfterLineSwitchStillRecordsPushedUrl() {
+        val switchedMidCast = CastLogic.castStarted(
+            CastLogic.mediaChanged(withMedia(), line2Url, "第01集 · 线路2"),
             tv,
         )
 
-        val state = CastLogic.mediaChanged(casting, line2Url, "第01集")
+        val state = CastLogic.castSucceeded(switchedMidCast, tv, line1Url)
 
+        assertEquals(line1Url, state.active?.url)
         assertTrue(state.needsRecast)
-        assertEquals(tv, state.device)
-        assertEquals(line1Url, state.castUrl)
-        assertEquals(line2Url, state.mediaUrl)
     }
 
     /** 重新投屏使用当前（新）线路地址，之后不再提示重新投屏。 */
     @Test
     fun recastUsesNewLineUrl() {
-        val stale = CastLogic.mediaChanged(
-            CastLogic.castSucceeded(
-                CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, "第01集"), tv),
-                tv,
-            ),
-            line2Url,
-            "第01集",
-        )
+        val stale = CastLogic.mediaChanged(casting(), line2Url, "第01集 · 线路2")
 
         val state = CastLogic.castSucceeded(
-            CastLogic.castStarted(CastLogic.open(stale, stale.mediaUrl, stale.title), tv),
+            CastLogic.castStarted(CastLogic.open(stale), tv),
             tv,
+            line2Url,
         )
 
-        assertEquals(line2Url, state.castUrl)
+        assertEquals(ActiveCast(tv, line2Url), state.active)
         assertFalse(state.needsRecast)
-        assertEquals(tv, state.device)
     }
 
     /** 换集但不换地址（同一集重新加载）不算线路切换。 */
     @Test
     fun sameUrlDoesNotMarkCastStale() {
-        val casting = CastLogic.castSucceeded(
-            CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, "第01集"), tv),
-            tv,
-        )
-
-        val state = CastLogic.mediaChanged(casting, line1Url, "第01集")
+        val state = CastLogic.mediaChanged(casting(), line1Url, "第01集 · 线路1")
 
         assertFalse(state.needsRecast)
-        assertEquals(line1Url, state.castUrl)
+        assertEquals(line1Url, state.active?.url)
     }
 
     /** 停止投屏：设备与地址清空，播放页回到"未投屏"状态。 */
     @Test
     fun stopClearsCast() {
-        val state = CastLogic.stop(
-            CastLogic.castSucceeded(
-                CastLogic.castStarted(CastLogic.open(CastUiState(), line1Url, null), tv),
-                tv,
-            ),
-        )
+        val state = CastLogic.stop(casting())
 
-        assertNull(state.device)
-        assertNull(state.castUrl)
+        assertNull(state.active)
         assertFalse(state.castConnected)
         assertFalse(state.needsRecast)
+        assertFalse(state.visible)
     }
 }

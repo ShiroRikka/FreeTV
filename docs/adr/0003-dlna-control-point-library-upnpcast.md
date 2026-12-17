@@ -13,6 +13,7 @@
 
 - 依赖来自 **JitPack**（`com.github.yinnho:UPnPCast:v1.3.0`），是 `settings.gradle.kts` 里唯一一个非 google/mavenCentral 的仓库。JitPack 构建产物不可变但仓库本身可靠性弱于 Maven Central；库作者恢复 Maven Central 发布后应迁回。
 - 库的 manifest 会合并 `usesCleartextTraffic=true`、`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`CHANGE_WIFI_MULTICAST_STATE`。本仓库已在自身 manifest 显式声明这些权限与明文开关（采集站有 http 明文、电视侧也常只支持 http），避免库变更后权限静默失效。
-- 库实例与进程同生命周期（`init`/`cleanup` 在 `MainActivity`），与 ADR-0002 的"投屏会话独立于 UI 生命周期"一致：离开播放页不会中断投屏请求。
+- 库实例与承载 UI 的 Activity 同生命周期（`init`/`cleanup` 在 `MainActivity`）。投屏**状态**由应用级的 `CastController` 持有，因此离开播放页不会中断投屏请求；但旋转屏幕会重建 Activity，库与状态一起重置，电视上的播放不受影响，只是手机端的投屏控制条消失。
+- 库在 `init` 时就持有组播锁并开始可被搜索，即使用户从不投屏。为避免整个会话持锁，后续可改为首次投屏时才 `init`。
 - 直投失败最常见的原因是播放源防盗链（电视侧拉流 403），库无法修复；UI 只提示改选设备/换源，真正的兜底是后续票的 **中转投屏**。
 - 库是集成性质依赖，按 spec Testing Decisions 不做自动化测试：本仓库只测其上方的一层（`DlnaCastApi` seam + `CastLogic` 状态机），DLNA 收发本身走手动验证清单。

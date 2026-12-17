@@ -24,7 +24,7 @@ import java.net.URLEncoder
  * 全部源失败或无结果时快照照常发射（groups 为空或全部 failed），由 UI 提示。
  * MVP 不做跨源去重。
  *
- * 唯一测试 seam 是 [SourceApi]，经脚本化 fake 驱动。
+ * 网络侧 seam 是 [SourceApi]，经脚本化 fake 驱动。
  */
 class SearchRepository(
     private val sourceApi: SourceApi,

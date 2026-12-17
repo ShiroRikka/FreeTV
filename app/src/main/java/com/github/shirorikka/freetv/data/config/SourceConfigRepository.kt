@@ -13,7 +13,7 @@ sealed interface ConfigLoadResult {
 }
 
 /**
- * 播放源配置的生命周期管理（唯一测试 seam 为 [SourceApi]，经脚本化样本驱动）：
+ * 播放源配置的生命周期管理（网络侧 seam 为 [SourceApi]，经脚本化样本驱动）：
  *
  * - 冷启动 [load]：无缓存或缓存已超过 `cache_time` → 重新拉取；否则用缓存；
  * - [refresh]：无视缓存强制拉取（设置页手动刷新）；

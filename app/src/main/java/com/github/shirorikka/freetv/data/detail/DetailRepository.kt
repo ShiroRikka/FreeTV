@@ -39,7 +39,7 @@ data class MovieDetail(
  * 错误与重试；但字段级脏数据宽容——缺封面/简介不算失败，线路地址按
  * [parsePlayLines] 的宽容规则解析。
  *
- * 唯一测试 seam 是 [SourceApi]。
+ * 网络侧 seam 是 [SourceApi]。
  */
 class DetailRepository(
     private val sourceApi: SourceApi,

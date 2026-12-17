@@ -24,6 +24,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.search.SearchMovie
+import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.player.PlayerController
@@ -44,6 +45,7 @@ fun FreeTvNavHost(
     searchController: SearchController,
     detailController: DetailController,
     playerController: PlayerController,
+    castController: CastController,
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -146,6 +148,7 @@ fun FreeTvNavHost(
                 composable(TopLevelDestination.Player.route) {
                     PlayerScreen(
                         controller = playerController,
+                        castController = castController,
                         onBack = { navController.popBackStack() },
                     )
                 }
