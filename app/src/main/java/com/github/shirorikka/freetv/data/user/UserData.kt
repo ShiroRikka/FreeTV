@@ -15,6 +15,9 @@ import kotlinx.serialization.Serializable
  * @param playerSpeed 播放倍速偏好（见 [PLAYER_SPEED_OPTIONS]），默认 1.0 倍速。
  *   默认值不写入 JSON（保持与旧版本存储格式兼容）；读取到非法值时由
  *   [sanitized] 回退为 [DEFAULT_PLAYER_SPEED]。
+ * @param exactMatchEnabled 搜索“精确匹配”开关（issue #23），默认开启：
+ *   开启时搜索结果只保留规整标题包含规整查询的条目。默认值不写入 JSON
+ *   （保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
  */
 @Serializable
 data class UserData(
@@ -22,6 +25,9 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val playerSpeed: Float = DEFAULT_PLAYER_SPEED,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val exactMatchEnabled: Boolean = DEFAULT_EXACT_MATCH_ENABLED,
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -37,6 +43,9 @@ data class UserData(
 
     companion object {
         const val DEFAULT_PLAYER_SPEED = 1.0f
+
+        /** 搜索“精确匹配”开关默认值：开启。 */
+        const val DEFAULT_EXACT_MATCH_ENABLED = true
 
         /** 倍速菜单的可选值，按从小到大排列。 */
         val PLAYER_SPEED_OPTIONS: List<Float> =

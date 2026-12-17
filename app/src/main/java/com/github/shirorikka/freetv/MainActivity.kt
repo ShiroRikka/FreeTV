@@ -49,12 +49,20 @@ class MainActivity : ComponentActivity() {
                 store = SharedPrefsConfigStore(prefs),
             ),
         )
+        // 用户数据（主题偏好、播放倍速、搜索精确匹配开关等）全应用共享同一份持久化存储：
+        // 设置页、播放器与搜索页写的是同一份快照，读-改-写不会互相覆盖。
+        val userDataStore = SharedPrefsUserDataStore(
+            getSharedPreferences("freetv_user", MODE_PRIVATE),
+        )
         val searchController = SearchController(
             repository = SearchRepository(sourceApi),
             sourcesProvider = {
                 configController.state.value.config?.sources.orEmpty()
             },
+            userDataStore = userDataStore,
         )
+        // 冷启动读取已保存的精确匹配开关（读取完成前按默认开启展示）
+        searchController.start()
 
         val detailController = DetailController(DetailRepository(sourceApi))
         // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
@@ -66,11 +74,6 @@ class MainActivity : ComponentActivity() {
         this.relayProxy = relayProxy
         val castController = CastController(castApi, relayProxy)
 
-        // 用户数据（主题偏好、播放倍速等）全应用共享同一份持久化存储：
-        // 设置页与播放器写的是同一份快照，读-改-写不会互相覆盖。
-        val userDataStore = SharedPrefsUserDataStore(
-            getSharedPreferences("freetv_user", MODE_PRIVATE),
-        )
         // 播放器倍速读取/写入后的回调（含对 ExoPlayer 的调用）留在主线程；
         // 与控制器同生命周期，旋转等配置变化不重建（见 AndroidManifest configChanges）
         val playerController = PlayerController(

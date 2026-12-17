@@ -53,6 +53,10 @@
     <string name="search_retry_source">重试</string>
     <string name="search_retry_source_in_progress">重试中…</string>
     <string name="search_movie_no_detail">该条目缺少影片 ID，无法打开</string>
+    <string name="search_exact_match">精确匹配</string>
+    <string name="search_exact_match_on_hint">仅显示片名包含关键词的结果</string>
+    <string name="search_exact_match_off_hint">显示全部结果，按相关性排序</string>
+    <string name="search_no_exact_match">未找到精确匹配的影片，可关闭“精确匹配”查看全部结果</string>
     <string name="search_episode_count">%1$d 集</string>
     <string name="search_poster_desc">%1$s 封面</string>
     <string name="search_poster_placeholder_desc">暂无封面</string>
