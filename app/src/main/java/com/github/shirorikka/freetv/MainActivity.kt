@@ -21,6 +21,7 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.history.ContinueWatchingController
 import com.github.shirorikka.freetv.ui.history.PlayHistoryController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
 import com.github.shirorikka.freetv.ui.player.PlaybackResumeController
@@ -85,6 +86,11 @@ class MainActivity : ComponentActivity() {
         val detailController = DetailController(detailRepository)
         // 历史点击续播（issue #36）：按记录重新拉取详情校验线路/集后启动播放（issue #37 复用）
         val playbackResumeController = PlaybackResumeController(detailRepository::fetchDetail)
+        // 搜索首屏“继续观看”（issue #37）：与收藏页历史分段共享播放历史与续播校验控制器
+        val continueWatchingController = ContinueWatchingController(
+            playHistoryController = playHistoryController,
+            playbackResumeController = playbackResumeController,
+        )
         // DLNA 控制点（直投）：库在首次投屏时才初始化，随 Activity 销毁释放
         val castApi = UpnpDlnaCastApi(this)
         this.castApi = castApi
@@ -120,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     favoritesController = favoritesController,
                     playHistoryController = playHistoryController,
                     playbackResumeController = playbackResumeController,
+                    continueWatchingController = continueWatchingController,
                     detailController = detailController,
                     playerController = playerController,
                     castController = castController,
