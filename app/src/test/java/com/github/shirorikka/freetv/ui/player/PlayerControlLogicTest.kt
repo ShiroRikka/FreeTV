@@ -107,6 +107,53 @@ class PlayerControlLogicTest {
     }
 
     @Test
+    fun openingPanelKeepsControlsVisibleAndPausesAutoHide() {
+        val hidden = PlayerUiState(controlsVisible = false, isPlaying = true)
+
+        val opened = PlayerLogic.openPanel(hidden)
+
+        assertTrue(opened.panelVisible)
+        assertTrue(opened.controlsVisible) // 面板打开时控制层不能被隐藏
+        // 面板打开期间，自动隐藏与单击画面都不能把控制层藏掉
+        assertEquals(opened, PlayerLogic.hideControls(opened))
+        assertEquals(opened, PlayerLogic.hideControls(opened).let(PlayerLogic::toggleControls))
+        assertEquals(opened, PlayerLogic.toggleControls(opened))
+
+        val closed = PlayerLogic.closePanel(opened)
+        assertFalse(closed.panelVisible)
+        assertTrue(closed.controlsVisible) // 关闭面板不隐藏控制层，自动隐藏计时重新开始
+        assertFalse(PlayerLogic.hideControls(closed).controlsVisible) // 之后正常自动隐藏
+    }
+
+    @Test
+    fun togglePanelOpensAndCloses() {
+        val opened = PlayerLogic.togglePanel(PlayerUiState(controlsVisible = true))
+        assertTrue(opened.panelVisible)
+        assertTrue(opened.controlsVisible)
+
+        val closed = PlayerLogic.togglePanel(opened)
+        assertFalse(closed.panelVisible)
+    }
+
+    @Test
+    fun lockedStateCannotOpenPanelAndLockingClosesOpenPanel() {
+        val locked = PlayerUiState(locked = true)
+        assertEquals(locked, PlayerLogic.openPanel(locked))
+        assertEquals(locked, PlayerLogic.togglePanel(locked))
+
+        val opened = PlayerLogic.openPanel(PlayerUiState())
+        val afterLock = PlayerLogic.toggleLocked(opened)
+        assertTrue(afterLock.locked)
+        assertFalse(afterLock.panelVisible) // 锁定只保留解锁与返回
+        assertTrue(afterLock.controlsVisible)
+    }
+
+    @Test
+    fun panelOpenDisablesPlayerGestures() {
+        assertFalse(PlayerGestureLogic.gesturesAllowed(PlayerUiState(panelVisible = true)))
+    }
+
+    @Test
     fun switchingLineOrRetryingClearsStaleProgress() {
         val state = PlayerUiState.from(lines())
             .copy(isPlaying = true, durationMs = 60_000, positionMs = 30_000, playbackEnded = true)

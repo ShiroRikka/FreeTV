@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.player
 
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.github.shirorikka.freetv.data.cast.CastDevice
 import com.github.shirorikka.freetv.data.cast.DlnaCastApi
@@ -41,6 +42,25 @@ class PlayerControllerTest {
         name = "线路2",
         episodes = listOf(Episode("第01集", "https://b/1.m3u8")),
     )
+    private val multiLine = PlayLine(
+        name = "线路二",
+        episodes = listOf(
+            Episode("第01集", "https://b/1.m3u8"),
+            Episode("第02集", "https://b/2.m3u8"),
+            Episode("第03集", "https://b/3.m3u8"),
+        ),
+    )
+    private val shortLine = PlayLine(
+        name = "线路三",
+        episodes = listOf(Episode("第01集", "https://c/1.m3u8")),
+    )
+    private val emptyLine = PlayLine(name = "空线路", episodes = emptyList())
+    private val tv = CastDevice(
+        id = "uuid:tv-1",
+        name = "客厅电视",
+        address = "192.168.1.10",
+        isTv = true,
+    )
 
     private fun controller(
         store: UserDataStore,
@@ -59,6 +79,20 @@ class PlayerControllerTest {
             scope = scope,
         ),
         userDataStore = store,
+        scope = scope,
+    )
+
+    /** 可发现并接受投屏的投屏控制器：用于验证选集/换源后投屏媒体信息同步与过期标记。 */
+    private fun castController(scope: CoroutineScope): CastController = CastController(
+        castApi = object : DlnaCastApi {
+            override suspend fun discover(timeoutMillis: Long): List<CastDevice> = listOf(tv)
+            override suspend fun cast(device: CastDevice, url: String, title: String?): Boolean = true
+            override suspend fun stop(): Boolean = true
+        },
+        relayProxy = object : RelayProxy {
+            override suspend fun proxyUrlFor(mediaUrl: String): String? = null
+            override fun stop() = Unit
+        },
         scope = scope,
     )
 
@@ -264,6 +298,203 @@ class PlayerControllerTest {
         assertEquals("https://b/1.m3u8", controller.state.value.currentEpisode?.url)
     }
 
+    @Test
+    fun selectEpisodeLoadsNewUrlImmediatelyAndNotifiesCast() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+
+        controller.selectEpisode(1)
+
+        assertEquals(1, controller.state.value.episodeIndex)
+        assertEquals("https://a/2.m3u8", controller.state.value.currentEpisode?.url)
+        assertEquals("https://a/2.m3u8", fake.mediaUrls.last())
+        assertEquals(preparesBefore + 1, fake.prepareCount)
+        assertEquals("https://a/2.m3u8", cast.state.value.mediaUrl)
+        assertEquals("第02集 · 线路1", cast.state.value.title)
+        assertTrue(fake.playWhenReady)
+    }
+
+    @Test
+    fun selectLineKeepsSameNamedEpisodeAndLoadsNewLineUrl() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine, shortLine), 0, 1)
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+
+        controller.selectLine(1)
+
+        assertEquals(1, controller.state.value.lineIndex)
+        assertEquals(1, controller.state.value.episodeIndex) // 第02集同名集保持选中
+        assertEquals("https://b/2.m3u8", controller.state.value.currentEpisode?.url)
+        assertEquals("https://b/2.m3u8", fake.mediaUrls.last())
+        assertEquals(preparesBefore + 1, fake.prepareCount)
+        assertEquals("https://b/2.m3u8", cast.state.value.mediaUrl)
+        assertEquals("第02集 · 线路二", cast.state.value.title)
+    }
+
+    @Test
+    fun selectLineWithoutSameEpisodeFallsBackToFirstEpisode() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine, shortLine), 0, 1)
+        controller.attach(fake.player)
+
+        controller.selectLine(2)
+
+        assertEquals(2, controller.state.value.lineIndex)
+        assertEquals(0, controller.state.value.episodeIndex) // 线路三没有"第02集"→ 退回第 0 集
+        assertEquals("https://c/1.m3u8", controller.state.value.currentEpisode?.url)
+        assertEquals("https://c/1.m3u8", fake.mediaUrls.last())
+        assertEquals("https://c/1.m3u8", cast.state.value.mediaUrl)
+        assertEquals("第01集 · 线路三", cast.state.value.title)
+    }
+
+    @Test
+    fun switchingLineMarksActiveCastAsStaleWithNewMediaInfo() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        controller.start(listOf(line1, multiLine), 0, 0)
+        cast.open()
+        cast.castTo(tv)
+        assertTrue(cast.state.value.castConnected)
+        assertEquals("https://a/1.m3u8", cast.state.value.active?.url)
+
+        controller.selectLine(1)
+
+        val castState = cast.state.value
+        assertEquals("https://b/1.m3u8", castState.mediaUrl)
+        assertEquals("第01集 · 线路二", castState.title)
+        assertTrue(castState.needsRecast) // 电视上仍是旧线路，提示重新投屏
+        assertEquals("https://a/1.m3u8", castState.active?.url)
+    }
+
+    @Test
+    fun selectingCurrentEpisodeOrLineDoesNotReload() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+
+        controller.selectEpisode(0)
+        controller.selectLine(0)
+
+        assertEquals(preparesBefore, fake.prepareCount)
+        assertEquals(listOf("https://a/1.m3u8"), fake.mediaUrls)
+    }
+
+    @Test
+    fun outOfRangeOrEmptyLineSelectionsAreIgnored() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, emptyLine), 0, 0)
+        controller.attach(fake.player)
+        val before = controller.state.value
+        val preparesBefore = fake.prepareCount
+
+        controller.selectEpisode(99)
+        controller.selectEpisode(-1)
+        controller.selectLine(5)
+        controller.selectLine(-1)
+        controller.selectLine(1) // 空线路没有可播的集
+
+        assertEquals(before, controller.state.value)
+        assertEquals(preparesBefore, fake.prepareCount)
+        assertEquals("https://a/1.m3u8", cast.state.value.mediaUrl)
+    }
+
+    @Test
+    fun selectingEpisodeOrLineClearsPlaybackError() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 1)
+        controller.attach(fake.player)
+
+        controller.onPlaybackFailed()
+        assertTrue(controller.state.value.showError)
+        controller.selectEpisode(1) // 重新尝试同一集
+        assertFalse(controller.state.value.showError)
+        assertEquals("https://a/2.m3u8", fake.mediaUrls.last())
+
+        controller.onPlaybackFailed()
+        assertTrue(controller.state.value.showError)
+        controller.selectLine(1) // 手动换到另一条线路
+        assertFalse(controller.state.value.showError)
+        assertEquals(1, controller.state.value.lineIndex)
+        assertEquals("https://b/2.m3u8", fake.mediaUrls.last())
+    }
+
+    @Test
+    fun panelOpenKeepsControlsVisibleUntilClosedAndClosesOnEpisodePick() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        fake.emitIsPlaying(true)
+
+        controller.togglePanel()
+        assertTrue(controller.state.value.panelVisible)
+        assertTrue(controller.state.value.controlsVisible)
+
+        // 面板打开时自动隐藏与单击画面都不能隐藏控制层
+        controller.hideControls()
+        assertTrue(controller.state.value.controlsVisible)
+        controller.toggleControls()
+        assertTrue(controller.state.value.controlsVisible)
+
+        controller.closePanel()
+        assertFalse(controller.state.value.panelVisible)
+        assertTrue(controller.state.value.controlsVisible)
+        controller.hideControls()
+        assertFalse(controller.state.value.controlsVisible)
+
+        // 打开面板后选集：面板自动收起，控制层保持可见等待自动隐藏重新计时
+        controller.togglePanel()
+        controller.selectEpisode(1)
+        assertFalse(controller.state.value.panelVisible)
+        assertTrue(controller.state.value.controlsVisible)
+    }
+
+    @Test
+    fun lockingClosesPanelAndPanelCannotOpenWhileLocked() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        controller.start(listOf(line1, multiLine), 0, 0)
+
+        controller.openPanel()
+        assertTrue(controller.state.value.panelVisible)
+        controller.toggleLock()
+        assertTrue(controller.state.value.locked)
+        assertFalse(controller.state.value.panelVisible)
+
+        controller.togglePanel()
+        assertFalse(controller.state.value.panelVisible)
+    }
+
     /** 动态代理实现 media3 [Player]：只实现控制器会调用的方法并记录调用。 */
     private class FakePlayer(
         var durationMs: Long = 0L,
@@ -273,7 +504,9 @@ class PlayerControllerTest {
         var playbackState = Player.STATE_IDLE
         var playbackSpeed = 1f
         var playWhenReady = false
+        var prepareCount = 0
         val calls = mutableListOf<String>()
+        val mediaUrls = mutableListOf<String>()
         private val listeners = mutableListOf<Player.Listener>()
 
         val player: Player = Proxy.newProxyInstance(
@@ -312,6 +545,7 @@ class PlayerControllerTest {
                 }
                 "prepare" -> {
                     calls += "prepare"
+                    prepareCount++
                     null
                 }
                 "seekTo" -> {
@@ -333,6 +567,8 @@ class PlayerControllerTest {
                 "getPlayWhenReady" -> playWhenReady
                 "setMediaItem" -> {
                     calls += "setMediaItem"
+                    val item = args[0] as MediaItem
+                    mediaUrls += item.mediaId
                     null
                 }
                 "release" -> null

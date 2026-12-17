@@ -23,7 +23,8 @@ import kotlinx.coroutines.launch
  * 两个事件翻译成 [PlayerLogic] 的状态变化，并驱动 ExoPlayer 换源。
  *
  * 同时承担自定义控制层的全部动作：播放/暂停、拖动进度、倍速切换（即时生效并
- * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐。
+ * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐，
+ * 以及选集/换源底部面板的显隐与线路/集切换（[selectLine]、[selectEpisode]）。
  *
  * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
  * 本类只负责在正确时机通知"播的内容换了"。
@@ -154,6 +155,38 @@ class PlayerController(
         loadCurrent(reload = true)
     }
 
+    // ---- 选集/换源底部面板 ----
+
+    /**
+     * 选集：切到当前线路的第 [episodeIndex] 集并立即加载新地址。
+     * 越界下标或没有当前线路时忽略；与当前集相同不重载，但处于播放失败态时
+     * 视为重试（清除错误并重新加载）。切换成功后自动收起面板并同步投屏媒体信息。
+     */
+    fun selectEpisode(episodeIndex: Int) {
+        val current = _state.value
+        val line = current.currentLine ?: return
+        if (line.episodeAt(episodeIndex) == null) return
+        if (episodeIndex == current.episodeIndex && !current.showError) return
+        _state.value = PlayerLogic.closePanel(PlayerLogic.selectEpisode(current, episodeIndex))
+        notifyCastMedia()
+        loadCurrent(reload = true)
+    }
+
+    /**
+     * 换线路：切到第 [lineIndex] 条线路，优先保持同名集，找不到时退回该线路第 0 集；
+     * 越界下标、空线路或重复点击当前线路时忽略。清除失败态，面板保持展开以便继续
+     * 选集；立即加载新地址并同步投屏媒体信息（已投出的电视据此提示重新投屏）。
+     */
+    fun selectLine(lineIndex: Int) {
+        val current = _state.value
+        val line = current.lines.getOrNull(lineIndex) ?: return
+        if (line.episodes.isEmpty()) return
+        if (lineIndex == current.lineIndex) return
+        _state.value = PlayerLogic.selectLine(current, lineIndex)
+        notifyCastMedia()
+        loadCurrent(reload = true)
+    }
+
     // ---- 自定义控制层动作 ----
 
     /** 播放/暂停：已播放则暂停，否则播放；播完后再点从头开始。 */
@@ -235,9 +268,24 @@ class PlayerController(
         _state.update { PlayerLogic.showControls(it) }
     }
 
-    /** 一段时间无操作后自动隐藏控制层（锁定时无效）。 */
+    /** 一段时间无操作后自动隐藏控制层（锁定或选集面板展开时无效）。 */
     fun hideControls() {
         _state.update { PlayerLogic.hideControls(it) }
+    }
+
+    /** 打开选集/换源底部面板；面板展开期间控制层保持可见、自动隐藏计时暂停。 */
+    fun openPanel() {
+        _state.update { PlayerLogic.openPanel(it) }
+    }
+
+    /** 关闭选集/换源底部面板；控制层保持可见，自动隐藏计时重新开始。 */
+    fun closePanel() {
+        _state.update { PlayerLogic.closePanel(it) }
+    }
+
+    /** 切换选集/换源底部面板显隐；锁定状态下不可打开。 */
+    fun togglePanel() {
+        _state.update { PlayerLogic.togglePanel(it) }
     }
 
     /** 读取持久化倍速并应用；用户已手动选择过则不被迟到的旧值覆盖。 */
@@ -294,7 +342,12 @@ class PlayerController(
             return
         }
         lastMediaUrl = url
-        target.setMediaItem(MediaItem.fromUri(url))
+        // mediaId 同步为播放地址，便于在测试与调试中识别当前下发的媒体
+        val item = MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(url)
+            .build()
+        target.setMediaItem(item)
         target.prepare()
         target.playWhenReady = true
     }

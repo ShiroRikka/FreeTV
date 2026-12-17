@@ -212,6 +212,15 @@ class PlayerLogicTest {
     }
 
     @Test
+    fun playbackFailureClosesEpisodePanel() {
+        val opened = PlayerLogic.openPanel(PlayerUiState.from(listOf(line1, line2)))
+
+        val failed = PlayerLogic.markCurrentLineFailed(opened)
+
+        assertFalse(failed.panelVisible)
+    }
+
+    @Test
     fun manualLineSwitchDoesNotClearFailedLineRecord() {
         val state = PlayerLogic.markCurrentLineFailed(PlayerUiState.from(listOf(line1, line2)))
             .let { PlayerLogic.selectLine(it, 0) } // 用户手动切回失败的线路1
