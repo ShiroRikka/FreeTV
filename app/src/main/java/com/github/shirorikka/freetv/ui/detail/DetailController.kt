@@ -4,6 +4,7 @@ import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.detail.DetailRepository
 import com.github.shirorikka.freetv.data.detail.MovieDetail
 import com.github.shirorikka.freetv.data.detail.PlayLine
+import com.github.shirorikka.freetv.data.search.MovieSourceCandidate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,8 @@ import kotlinx.coroutines.launch
  * @param error 拉取失败；UI 显示错误引导与重试入口。
  * @param selectedLineIndex 当前线路 Tab 下标。
  * @param selectedEpisodeIndex 当前线路内已播放过的集下标；仅用于高亮，null 表示尚未播放。
+ * @param candidates 从聚合搜索卡片带入的同片其他源候选（按播放源配置顺序，issue #22 交接给
+ *   #26 做详情内切换源；从收藏/进程重建等入口打开时为空，仅主源可用）。
  */
 data class DetailUiState(
     val loading: Boolean = false,
@@ -30,6 +33,7 @@ data class DetailUiState(
     val error: Boolean = false,
     val selectedLineIndex: Int = 0,
     val selectedEpisodeIndex: Int? = null,
+    val candidates: List<MovieSourceCandidate> = emptyList(),
 ) {
     /** 当前线路；无可播放线路时为 null。 */
     val selectedLine: PlayLine? get() = detail?.lines?.getOrNull(selectedLineIndex)
@@ -43,9 +47,8 @@ data class DetailUiState(
  */
 class DetailController(
     private val repository: DetailRepository,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
     private val _state = MutableStateFlow(DetailUiState())
     val state: StateFlow<DetailUiState> = _state.asStateFlow()
 
@@ -54,18 +57,21 @@ class DetailController(
     /**
      * 打开 [source] 上 `vodId` 为 [movieId] 的影片详情；重复调用取消上一次。
      * 失败时置 [DetailUiState.error]，由 UI 提供重试。
+     *
+     * @param candidates 同片其他源候选（来自聚合搜索卡片，按配置顺序）；既有调用点不传，
+     *   仅主源可用。
      */
-    fun open(source: PlaySource, movieId: String) {
+    fun open(source: PlaySource, movieId: String, candidates: List<MovieSourceCandidate> = emptyList()) {
         loadJob?.cancel()
-        _state.value = DetailUiState(loading = true)
+        _state.value = DetailUiState(loading = true, candidates = candidates)
         loadJob = scope.launch {
             try {
                 val detail = repository.fetchDetail(source, movieId)
-                _state.value = DetailUiState(detail = detail)
+                _state.update { it.copy(loading = false, detail = detail, candidates = candidates) }
             } catch (cause: CancellationException) {
                 throw cause
             } catch (cause: Exception) {
-                _state.update { it.copy(loading = false, error = true) }
+                _state.update { it.copy(loading = false, error = true, candidates = candidates) }
             }
         }
     }
