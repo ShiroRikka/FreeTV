@@ -29,20 +29,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -89,6 +93,7 @@ import com.github.shirorikka.freetv.ui.cast.ActiveCast
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.cast.CastMode
 import com.github.shirorikka.freetv.ui.cast.CastUiState
+import com.github.shirorikka.freetv.ui.player.CastStopHint
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.player.PlayerGestureHud
 import com.github.shirorikka.freetv.ui.player.PlayerGestureLogic
@@ -112,6 +117,8 @@ import kotlinx.coroutines.launch
  * - 播放失败（403/超时/解码错误）时显示错误 + 一键"重试并切换线路"，
  *   全部线路失败时显示明确失败提示并提供返回按钮，行为与既有逻辑一致；
  * - 顶栏"投屏"打开投屏面板（[CastPanel] / [CastStatusBar]），流程与既有投屏一致；
+ *   投屏期间本地播放器暂停，换集/换线沿用"投屏 stale / 重新投屏"语义；停止投屏后
+ *   按投屏前状态恢复本地播放，或保持暂停并提示可继续播放（issue #35）；
  * - 底栏"选集/换源"打开底部面板（[EpisodeLinePanel]）：横向线路列表 + 当前线路
  *   的分集网格；面板展开时控制层保持可见、自动隐藏计时暂停，系统返回键先收起面板；
  * - 顶栏"设置"打开播放设置面板（[SettingsPanel]）：音量/亮度滑杆、"自动下一集"开关
@@ -149,11 +156,25 @@ fun PlayerScreen(
         }
     }
 
+    // 投屏共存（issue #35）：投屏成功或进入已投屏的播放页时暂停本地播放器，
+    // 停止投屏后由控制器按投屏前状态恢复播放或给出"可继续播放"提示
+    LaunchedEffect(cast.castConnected) {
+        controller.onCastActiveChanged(cast.castConnected)
+    }
+
     // 进度刷新：控制层显示当前播放位置与总时长
     LaunchedEffect(player) {
         while (isActive) {
             controller.refreshProgress()
             delay(PROGRESS_REFRESH_MILLIS)
+        }
+    }
+
+    // 停止投屏后的提示短暂展示后自动消失（控制器不依赖 UI 计时，便于测试）
+    LaunchedEffect(state.castStopHint) {
+        if (state.castStopHint != CastStopHint.None) {
+            delay(CAST_STOP_HINT_MILLIS)
+            controller.dismissCastStopHint()
         }
     }
 
@@ -252,6 +273,9 @@ fun PlayerScreen(
     // 面板展开时系统返回键先收起面板，避免直接退出播放页
     BackHandler(enabled = state.panelVisible) {
         controller.closePanel()
+    }
+    BackHandler(enabled = cast.sheetVisible) {
+        castController.close()
     }
 
     // 进入播放结束态：收起菜单/设置面板/拖动状态，保证重播与返回覆盖层不被遮挡
@@ -492,11 +516,15 @@ fun PlayerScreen(
                 onCast = {
                     touch()
                     controller.closePanel()
+                    settingsVisible = false
+                    speedMenuOpen = false
                     castController.open()
                 },
                 onSettings = {
                     touch()
                     controller.closePanel()
+                    if (cast.sheetVisible) castController.close()
+                    speedMenuOpen = false
                     settingsVisible = !settingsVisible
                 },
                 modifier = Modifier
@@ -610,6 +638,17 @@ fun PlayerScreen(
                         .padding(bottom = 136.dp),
                 )
             }
+        }
+
+        // 停止投屏后的提示条：恢复播放 / 保持暂停可继续；短暂展示后自动消失
+        if (state.castStopHint != CastStopHint.None && !state.locked) {
+            CastStopHintPill(
+                hint = state.castStopHint,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 72.dp, start = 16.dp, end = 16.dp),
+            )
         }
 
         // 设置面板：音量/亮度滑杆 + 自动下一集开关 + 倍速记忆（当前倍速/默认倍速选择）
@@ -1247,7 +1286,8 @@ private fun PanelEpisodeCell(
 /**
  * 投屏面板：投屏方式（直投 / 中转投屏）、发现中 / 未发现设备 / 设备列表。
  * 未发现设备时给明确提示与重试入口，而不是一个空白列表；中转模式明示
- * "手机须留在局域网且保持前台"。
+ * "手机须留在局域网且保持前台"。文案与流程保持既有行为，外观使用主题化的
+ * Material 3 圆角卡片、FilterChip 与按钮。
  */
 @Composable
 private fun CastPanel(
@@ -1258,98 +1298,139 @@ private fun CastPanel(
     onClose: () -> Unit,
     onStop: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier.card(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(R.string.cast_sheet_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Button(onClick = onClose) { Text(stringResource(R.string.cast_close)) }
-        }
-
-        Text(
-            text = stringResource(R.string.cast_mode_title),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CastMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = cast.mode == mode,
-                    onClick = { onModeSelect(mode) },
-                    enabled = !cast.casting,
-                    label = { Text(stringResource(mode.labelRes())) },
-                )
-            }
-        }
-        Text(
-            text = stringResource(cast.mode.noteRes()),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        when {
-            cast.discovering -> {
-                CircularProgressIndicator()
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = stringResource(R.string.cast_discovering),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            cast.noDevicesFound -> {
-                Text(
-                    text = stringResource(R.string.cast_no_devices_title),
-                    style = MaterialTheme.typography.titleSmall,
+                    text = stringResource(R.string.cast_sheet_title),
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = stringResource(R.string.cast_no_devices_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = onRediscover) {
-                    Text(stringResource(R.string.cast_retry_discovery))
-                }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.cast_close)) }
             }
 
-            else -> Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                cast.devices.forEach { device ->
-                    CastDeviceRow(
-                        device = device,
-                        casting = cast.castingTo == device,
-                        onClick = { onSelect(device) },
+            Text(
+                text = stringResource(R.string.cast_mode_title),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CastMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = cast.mode == mode,
+                        onClick = { onModeSelect(mode) },
+                        enabled = !cast.casting,
+                        label = { Text(stringResource(mode.labelRes())) },
                     )
                 }
             }
-        }
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ) {
+                Text(
+                    text = stringResource(cast.mode.noteRes()),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                )
+            }
 
-        when {
-            cast.relayUnavailable -> Text(
-                text = stringResource(R.string.cast_relay_unavailable_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
+            when {
+                cast.discovering -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = stringResource(R.string.cast_discovering),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
-            cast.castFailed -> Text(
-                text = stringResource(R.string.cast_failed_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+                cast.noDevicesFound -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.cast_no_devices_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.cast_no_devices_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onRediscover) {
+                        Text(stringResource(R.string.cast_retry_discovery))
+                    }
+                }
 
-        if (cast.castConnected) {
-            Button(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
+                else -> Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    cast.devices.forEach { device ->
+                        CastDeviceRow(
+                            device = device,
+                            casting = cast.castingTo == device,
+                            onClick = { onSelect(device) },
+                        )
+                    }
+                }
+            }
+
+            when {
+                cast.relayUnavailable -> CastMessageBanner(
+                    text = stringResource(R.string.cast_relay_unavailable_hint),
+                    error = true,
+                )
+
+                cast.castFailed -> CastMessageBanner(
+                    text = stringResource(R.string.cast_failed_hint),
+                    error = true,
+                )
+            }
+
+            if (cast.castConnected) {
+                OutlinedButton(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
+            }
         }
+    }
+}
+
+/** 投屏面板里的失败/不可用提示条：错误色容器 + 圆角。 */
+@Composable
+private fun CastMessageBanner(text: String, error: Boolean) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (error) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        )
     }
 }
 
@@ -1376,35 +1457,53 @@ private fun CastDeviceRow(
     casting: Boolean,
     onClick: () -> Unit,
 ) {
-    Column(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(enabled = !casting, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = !casting, onClick = onClick),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Text(
-            text = if (casting) {
-                stringResource(R.string.cast_casting_to, device.name)
-            } else {
-                stringResource(R.string.cast_cast_to, device.name)
-            },
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = device.address,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (casting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = if (casting) {
+                        stringResource(R.string.cast_casting_to, device.name)
+                    } else {
+                        stringResource(R.string.cast_cast_to, device.name)
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = device.address,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
 /**
- * 已投出时的状态条：显示目标设备；线路切换后提示电视上还是旧线路，
- * 提供"重新投屏"（推新线路地址）与"停止投屏"。
+ * 已投出时的状态条：显示目标设备与直投/中转投屏方式徽标；线路切换后提示
+ * 电视上还是旧线路，提供"重新投屏"（推新线路地址）与"停止投屏"。
+ * 投屏期间本地已暂停，标题下方给出明确说明。
  */
 @Composable
 private fun CastStatusBar(
@@ -1414,40 +1513,117 @@ private fun CastStatusBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .background(OVERLAY_PANEL_COLOR)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.large,
+        color = OVERLAY_PANEL_COLOR,
+        contentColor = Color.White,
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 投屏中指示点：品牌主色
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Text(
+                    text = stringResource(active.mode.statusRes(), active.device.name),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                // 直投 / 中转投屏方式徽标
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    Text(
+                        text = stringResource(active.mode.labelRes()),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Text(
+                text = stringResource(R.string.cast_local_paused),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.LightGray,
+            )
+            if (active.mode == CastMode.Relay) {
+                Text(
+                    text = stringResource(R.string.cast_relay_active_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.LightGray,
+                )
+            }
+            if (needsRecast) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                ) {
+                    Text(
+                        text = stringResource(R.string.cast_stale_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (needsRecast) {
+                    Button(onClick = onRecast) { Text(stringResource(R.string.cast_recast)) }
+                }
+                FilledTonalButton(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
+            }
+        }
+    }
+}
+
+/** 停止投屏后的提示胶囊：恢复播放 / 保持暂停并提示可继续播放。 */
+@Composable
+private fun CastStopHintPill(
+    hint: CastStopHint,
+    modifier: Modifier = Modifier,
+) {
+    val textRes = when (hint) {
+        CastStopHint.Resumed -> R.string.cast_stopped_resumed
+        CastStopHint.CanResume -> R.string.cast_stopped_can_resume
+        CastStopHint.None -> return
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(24.dp),
+        color = OVERLAY_PANEL_COLOR,
+        contentColor = Color.White,
+        tonalElevation = 3.dp,
+        shadowElevation = 4.dp,
     ) {
         Text(
-            text = stringResource(active.mode.statusRes(), active.device.name),
+            text = stringResource(textRes),
             style = MaterialTheme.typography.bodyMedium,
             color = Color.White,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
         )
-        if (active.mode == CastMode.Relay) {
-            Text(
-                text = stringResource(R.string.cast_relay_active_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.LightGray,
-            )
-        }
-        if (needsRecast) {
-            Text(
-                text = stringResource(R.string.cast_stale_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.LightGray,
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (needsRecast) {
-                Button(onClick = onRecast) { Text(stringResource(R.string.cast_recast)) }
-            }
-            Button(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
-        }
     }
 }
 
@@ -1550,18 +1726,11 @@ private fun AdjusterPanel(
     }
 }
 
-/** 播放页侧栏卡片的统一外观：整宽圆角卡片 + surface 背景 + 16dp 内边距。 */
-@Composable
-private fun Modifier.card(horizontal: androidx.compose.ui.unit.Dp, vertical: androidx.compose.ui.unit.Dp): Modifier =
-    this
-        .fillMaxWidth()
-        .padding(horizontal = horizontal, vertical = vertical)
-        .clip(MaterialTheme.shapes.medium)
-        .background(MaterialTheme.colorScheme.surface)
-        .padding(16.dp)
-
 /** 手势松手后提示胶囊停留时长，让用户看清最终值再消失。 */
 private const val GESTURE_HUD_LINGER_MILLIS = 600L
+
+/** 停止投屏后的提示展示时长，到点自动消失（用户操作也会提前清除）。 */
+private const val CAST_STOP_HINT_MILLIS = 3_000L
 
 /** 控制层顶部/底部栏的半透明底色。 */
 private val OVERLAY_BAR_COLOR = Color(0xB3000000)

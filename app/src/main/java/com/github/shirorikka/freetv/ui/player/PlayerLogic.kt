@@ -25,6 +25,10 @@ import com.github.shirorikka.freetv.data.user.UserData
  * @param locked 控制层是否锁定：锁定时只保留解锁与必要返回。
  * @param controlsVisible 自定义控制层当前是否可见；锁定时固定为 true 以保证解锁入口可见。
  * @param panelVisible 选集/换源底部面板是否展开；展开时控制层保持可见、自动隐藏计时暂停。
+ * @param castActive 是否正在投屏：投屏期间本地播放器保持暂停，换集/换线只准备不播放。
+ * @param wasPlayingBeforeCast 投屏开始前本地是否正在播放（或正在缓冲准备播放）；
+ *   停止投屏时据此决定恢复播放还是只提示"可继续播放"。
+ * @param castStopHint 停止投屏后的提示：恢复播放 / 保持暂停可手动继续 / 无。
  */
 data class PlayerUiState(
     val lines: List<PlayLine> = emptyList(),
@@ -44,6 +48,9 @@ data class PlayerUiState(
     val locked: Boolean = false,
     val controlsVisible: Boolean = true,
     val panelVisible: Boolean = false,
+    val castActive: Boolean = false,
+    val wasPlayingBeforeCast: Boolean = false,
+    val castStopHint: CastStopHint = CastStopHint.None,
 ) {
     val currentLine: PlayLine? get() = lineIndex?.let { lines.getOrNull(it) }
 
@@ -98,6 +105,29 @@ sealed interface PlaybackEndOutcome {
     /** 忽略：重复的结束事件，或错误态下的干扰事件。 */
     data class Ignore(override val state: PlayerUiState) : PlaybackEndOutcome
 }
+
+/** 停止投屏后的提示（issue #35）：恢复播放 / 保持暂停、提示可继续 / 无。 */
+enum class CastStopHint {
+    None,
+    Resumed,
+    CanResume,
+}
+
+/** 投屏状态切换时需要对本地播放器执行的动作。 */
+enum class CastLocalAction {
+    None,
+    Pause,
+    Resume,
+}
+
+/**
+ * 投屏开始/停止（[PlayerLogic.onCastActiveChanged]）的纯状态机结果：
+ * [state] 是推进后的播放页状态，[localAction] 是控制器据此对本地播放器下发的指令。
+ */
+data class CastCoexistenceOutcome(
+    val state: PlayerUiState,
+    val localAction: CastLocalAction,
+)
 
 /**
  * 播放状态机：把"播放失败"与"重试并切换线路"两个用户可见事件翻译成状态变化，
@@ -273,6 +303,55 @@ object PlayerLogic {
     /** 更新“自动下一集”开关（偏好持久化由控制器负责）。 */
     fun setAutoNext(state: PlayerUiState, enabled: Boolean): PlayerUiState =
         state.copy(autoNextEpisode = enabled)
+
+    // ---- 投屏与本地播放共存（issue #35） ----
+
+    /**
+     * 投屏开始/停止时的状态推进：
+     * - 投屏开始（false→true）：本地暂停，记住投屏前本地是否正在播放（或缓冲准备播放）；
+     *   错误态/全部失败/结束态不算在播，停止投屏后不会自动恢复播放；
+     * - 停止投屏（true→false）：投屏前在播且当前没有错误/结束则恢复播放并提示已恢复；
+     *   否则保持暂停并提示"可继续播放"；
+     * - 与当前 [PlayerUiState.castActive] 相同的重复通知幂等，不覆盖已记下的播放意图。
+     *
+     * 纯状态机，播放器的 pause/play 由控制器按 [CastCoexistenceOutcome.localAction] 执行。
+     */
+    fun onCastActiveChanged(state: PlayerUiState, castActive: Boolean): CastCoexistenceOutcome {
+        if (castActive == state.castActive) return CastCoexistenceOutcome(state, CastLocalAction.None)
+        if (castActive) {
+            val wasPlaying = (state.isPlaying || state.buffering) &&
+                !state.playbackEnded &&
+                !state.showError &&
+                !state.allLinesFailed
+            return CastCoexistenceOutcome(
+                state = state.copy(
+                    castActive = true,
+                    wasPlayingBeforeCast = wasPlaying,
+                    isPlaying = false,
+                    buffering = false,
+                    castStopHint = CastStopHint.None,
+                ),
+                localAction = CastLocalAction.Pause,
+            )
+        }
+        val shouldResume = state.wasPlayingBeforeCast &&
+            !state.playbackEnded &&
+            !state.showError &&
+            !state.allLinesFailed
+        return CastCoexistenceOutcome(
+            state = state.copy(
+                castActive = false,
+                wasPlayingBeforeCast = false,
+                isPlaying = shouldResume,
+                castStopHint = if (shouldResume) CastStopHint.Resumed else CastStopHint.CanResume,
+            ),
+            localAction = if (shouldResume) CastLocalAction.Resume else CastLocalAction.None,
+        )
+    }
+
+    /** 清除停止投屏后的提示（用户已操作或提示自动消失）。 */
+    fun dismissCastStopHint(state: PlayerUiState): PlayerUiState =
+        if (state.castStopHint == CastStopHint.None) state else state.copy(castStopHint = CastStopHint.None)
 
     // ---- 播放结束 / 自动下一集 ----
 
