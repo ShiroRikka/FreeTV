@@ -20,7 +20,7 @@ class OkHttpSourceApi(
         val request = defaultRequest(url)
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code} for $url")
+                throw HttpStatusException(response.code, url)
             }
             response.body?.string() ?: throw IOException("Empty response body for $url")
         }

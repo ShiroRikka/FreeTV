@@ -26,16 +26,44 @@ data class SearchMovie(
     val hasDetail: Boolean get() = vodId.isNotBlank()
 }
 
-/** 单个播放源的搜索结果：成功时有影片列表；超时/失败/脏数据时 [failed] 为 true。 */
+/** 单源失败的原因分类（见 issue #21）：失败源可见，并按类别展示与重试。 */
+enum class SourceFailureReason {
+    /** 单源查询超过超时阈值。 */
+    Timeout,
+
+    /** 播放源返回非 2xx HTTP 状态码（如 403/404/5xx）。 */
+    HttpError,
+
+    /** 响应无法解析为合法 JSON（主契约与旧契约回退均不可解析）。 */
+    ParseError,
+
+    /** 其他传输/网络错误（连接失败、读取中断等）。 */
+    NetworkError,
+}
+
+/**
+ * 响应整体不是合法 JSON（不可解析）时由解析层抛出，归类为 [SourceFailureReason.ParseError]。
+ * 可解析但结构不匹配（根不是对象、缺 `list`）按既有宽容契约视为成功空结果，不算失败。
+ */
+class SourceParseException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * 单个播放源的搜索结果：成功时有影片列表且 [failureReason] 为 null；
+ * 失败时无影片且带原因分类 [SourceFailureReason]。[failed] 由 [failureReason] 推导，
+ * 不允许出现"标记失败却没有原因"或"成功却带原因"的不一致状态。
+ */
 data class SourceSearchResult(
     val source: PlaySource,
     val movies: List<SearchMovie>,
-    val failed: Boolean,
+    val failureReason: SourceFailureReason? = null,
 ) {
+    /** 该源本次查询失败（超时/HTTP 错误/无法解析/网络错误）。 */
+    val failed: Boolean get() = failureReason != null
+
     companion object {
-        /** 该源超时/失败/脏数据：无影片且标记失败。 */
-        fun failed(source: PlaySource) =
-            SourceSearchResult(source = source, movies = emptyList(), failed = true)
+        /** 该源查询失败：无影片并携带失败原因。 */
+        fun failed(source: PlaySource, reason: SourceFailureReason) =
+            SourceSearchResult(source = source, movies = emptyList(), failureReason = reason)
     }
 }
 
@@ -54,4 +82,16 @@ data class SearchAggregate(
 ) {
     /** 全部源已返回（成功或失败）。 */
     val finished: Boolean get() = completed >= total
+
+    /** 本次查询失败的源结果（用于"失败 N"汇总面板）。 */
+    val failedGroups: List<SourceSearchResult> get() = groups.filter { it.failed }
+
+    /**
+     * 用新的单源结果原位替换该源在快照中的条目（单源重试成功后刷新聚合/排序/过滤输入）：
+     * 其他源结果、顺序与进度字段保持不变；快照中不存在该源时原样返回。
+     */
+    fun withSourceResult(result: SourceSearchResult): SearchAggregate {
+        if (groups.none { it.source == result.source }) return this
+        return copy(groups = groups.map { if (it.source == result.source) result else it })
+    }
 }

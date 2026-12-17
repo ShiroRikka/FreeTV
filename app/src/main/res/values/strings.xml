@@ -44,7 +44,14 @@
     <string name="search_no_results">未找到相关影片</string>
     <string name="search_group_failed">该源查询失败</string>
     <string name="search_no_sources">没有可用播放源，请先在配置页加载播放源配置</string>
-    <string name="search_all_failed">全部播放源查询失败，请稍后重试或检查网络</string>
+    <string name="search_all_failed">全部播放源查询失败，可展开“失败”列表查看原因并重试单个源</string>
+    <string name="search_failed_count">失败 %1$d</string>
+    <string name="search_failure_timeout">请求超时</string>
+    <string name="search_failure_http">HTTP 错误</string>
+    <string name="search_failure_parse">响应无法解析</string>
+    <string name="search_failure_network">网络错误</string>
+    <string name="search_retry_source">重试</string>
+    <string name="search_retry_source_in_progress">重试中…</string>
     <string name="search_movie_no_detail">该条目缺少影片 ID，无法打开</string>
     <string name="search_episode_count">%1$d 集</string>
     <string name="search_poster_desc">%1$s 封面</string>
