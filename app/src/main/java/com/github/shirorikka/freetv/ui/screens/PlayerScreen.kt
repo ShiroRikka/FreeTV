@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,8 +14,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -36,9 +40,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.github.shirorikka.freetv.R
+import com.github.shirorikka.freetv.data.cast.CastDevice
+import com.github.shirorikka.freetv.ui.cast.CastUiState
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.player.PlayerUiState
 
@@ -48,14 +55,18 @@ import com.github.shirorikka.freetv.ui.player.PlayerUiState
  * - 播放失败（403/超时/解码错误）时显示错误 + 一键"重试并切换线路"，
  *   点击后从下一条未失败线路重试（状态机见 [PlayerController]）；
  * - 全部线路失败时显示明确失败提示并提供返回按钮，用户不会困在错误页；
- * - 暂停/进度拖动由 PlayerView 自带控制器提供；音量/亮度为本页自绘滑杆。
+ * - 暂停/进度拖动由 PlayerView 自带控制器提供；音量/亮度为本页自绘滑杆；
+ * - 顶栏"投屏"打开直投面板：发现局域网 DLNA 设备、选择后把当前线路地址推给
+ *   电视（状态机见 [com.github.shirorikka.freetv.ui.cast.CastLogic]）。
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
     controller: PlayerController,
     onBack: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
+    val cast by controller.cast.collectAsState()
     val context = LocalContext.current
     val player = remember { ExoPlayer.Builder(context).build() }
 
@@ -109,7 +120,13 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        PlayerHeader(state, onBack)
+        PlayerHeader(
+            state = state,
+            onBack = onBack,
+            onCast = controller::openCast,
+            // 没有可播的集就没有可投的内容，不给出无效入口
+            showCast = state.canPlay,
+        )
 
         Box(
             modifier = Modifier
@@ -138,7 +155,35 @@ fun PlayerScreen(
             }
         }
 
-        if (state.canPlay && !state.allLinesFailed) {
+        // 投屏面板展开时可能比剩余空间更高：单独放进可滚动区域占满剩余高度，
+        // 不把面板塞进视频区（视频区要保持 16:9），也不影响下方滑杆的拖动
+        if (cast.sheetVisible || cast.castConnected) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (cast.sheetVisible) {
+                    CastPanel(
+                        cast = cast,
+                        onSelect = controller::castTo,
+                        onRediscover = controller::rediscoverCastDevices,
+                        onClose = controller::closeCast,
+                        onStop = controller::stopCast,
+                    )
+                } else {
+                    CastStatusBar(
+                        deviceName = cast.device?.name.orEmpty(),
+                        needsRecast = cast.needsRecast,
+                        onRecast = controller::openCast,
+                        onStop = controller::stopCast,
+                    )
+                }
+            }
+        }
+
+        if (state.canPlay && !state.allLinesFailed && !cast.sheetVisible) {
             AdjusterPanel(
                 volume = volume,
                 onVolumeChange = { volume = it },
@@ -153,7 +198,12 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerHeader(state: PlayerUiState, onBack: () -> Unit) {
+private fun PlayerHeader(
+    state: PlayerUiState,
+    onBack: () -> Unit,
+    onCast: () -> Unit,
+    showCast: Boolean,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -162,7 +212,7 @@ private fun PlayerHeader(state: PlayerUiState, onBack: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Button(onClick = onBack) { Text(stringResource(R.string.player_back)) }
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = state.currentEpisode?.name ?: stringResource(R.string.player_no_episode),
                 style = MaterialTheme.typography.titleMedium,
@@ -175,6 +225,184 @@ private fun PlayerHeader(state: PlayerUiState, onBack: () -> Unit) {
                     color = Color.LightGray,
                 )
             }
+        }
+        if (showCast) {
+            Button(onClick = onCast) { Text(stringResource(R.string.cast_title)) }
+        }
+    }
+}
+
+/**
+ * 投屏面板（直投）：发现中 / 发现失败 / 未发现设备 / 设备列表四种状态，
+ * 未发现设备时给明确提示而不是空白列表。
+ */
+@Composable
+private fun CastPanel(
+    cast: CastUiState,
+    onSelect: (CastDevice) -> Unit,
+    onRediscover: () -> Unit,
+    onClose: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.cast_sheet_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Button(onClick = onClose) { Text(stringResource(R.string.cast_close)) }
+        }
+
+        when {
+            cast.discovering -> {
+                CircularProgressIndicator()
+                Text(
+                    text = stringResource(R.string.cast_discovering),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            cast.discoveryFailed -> {
+                Text(
+                    text = stringResource(R.string.cast_discovery_failed_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = onRediscover) {
+                    Text(stringResource(R.string.cast_retry_discovery))
+                }
+            }
+
+            cast.noDevicesFound -> {
+                Text(
+                    text = stringResource(R.string.cast_no_devices_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.cast_no_devices_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = onRediscover) {
+                    Text(stringResource(R.string.cast_retry_discovery))
+                }
+            }
+
+            else -> Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                cast.devices.forEach { device ->
+                    CastDeviceRow(
+                        device = device,
+                        casting = cast.castingTo == device,
+                        onClick = { onSelect(device) },
+                    )
+                }
+            }
+        }
+
+        if (cast.castFailed) {
+            Text(
+                text = stringResource(R.string.cast_failed_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Text(
+            text = stringResource(R.string.cast_direct_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (cast.castConnected) {
+            Button(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
+        }
+    }
+}
+
+@Composable
+private fun CastDeviceRow(
+    device: CastDevice,
+    casting: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(enabled = !casting, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = if (casting) {
+                stringResource(R.string.cast_casting_to, device.name)
+            } else {
+                stringResource(R.string.cast_cast_to, device.name)
+            },
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = device.address,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 已投出时的状态条：显示目标设备；线路切换后提示电视上还是旧线路，
+ * 提供"重新投屏"（推新线路地址）与"停止投屏"。
+ */
+@Composable
+private fun CastStatusBar(
+    deviceName: String,
+    needsRecast: Boolean,
+    onRecast: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.cast_status, deviceName),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (needsRecast) {
+            Text(
+                text = stringResource(R.string.cast_stale_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (needsRecast) {
+                Button(onClick = onRecast) { Text(stringResource(R.string.cast_recast)) }
+            }
+            Button(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.github.shirorikka.freetv.data.cast.UpnpDlnaCastApi
 import com.github.shirorikka.freetv.data.config.SharedPrefsConfigStore
 import com.github.shirorikka.freetv.data.config.SourceConfigRepository
 import com.github.shirorikka.freetv.data.detail.DetailRepository
@@ -17,6 +18,9 @@ import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.theme.FreeTVTheme
 
 class MainActivity : ComponentActivity() {
+
+    private var castApi: UpnpDlnaCastApi? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -38,7 +42,10 @@ class MainActivity : ComponentActivity() {
         )
 
         val detailController = DetailController(DetailRepository(sourceApi))
-        val playerController = PlayerController()
+        // DLNA 控制点（直投）：库生命周期与进程对齐，发现线程与缓存由它持有
+        val castApi = UpnpDlnaCastApi().also { it.init(this) }
+        this.castApi = castApi
+        val playerController = PlayerController(castApi = castApi)
 
         setContent {
             FreeTVTheme {
@@ -50,5 +57,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        // 释放 SSDP 发现线程与组播锁；电视上的直投不受影响（电视自己拉流）
+        castApi?.shutdown()
+        castApi = null
+        super.onDestroy()
     }
 }

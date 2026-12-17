@@ -14,6 +14,7 @@ room = "2.8.5"
 media3 = "1.11.1"
 navigationCompose = "2.10.2"
 coil = "2.7.0"
+upnpcast = "v1.3.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -41,6 +42,8 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exoplayer-hls", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
+# DLNA 控制点（直投）：Maven Central 只到 1.1.2 且无 getPlaybackState，故走 JitPack
+upnpcast = { group = "com.github.yinnho", name = "UPnPCast", version.ref = "upnpcast" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
