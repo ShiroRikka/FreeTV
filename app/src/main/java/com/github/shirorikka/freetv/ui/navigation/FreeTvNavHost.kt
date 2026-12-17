@@ -12,7 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -66,6 +68,9 @@ fun FreeTvNavHost(
     val candidatesByTarget = remember {
         mutableMapOf<Pair<String, String>, List<MovieSourceCandidate>>()
     }
+    // 最近一次交给详情控制器的打开目标（播放源 api + vodId）：从播放页返回详情时保留
+    // 当前选中的源与选集位置，不重复 open；从搜索卡片重新进入时清空以确保重新加载。
+    var openedDetailKey by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(configController) {
         configController.start()
@@ -122,6 +127,7 @@ fun FreeTvNavHost(
                             val entry = target.entry
                             candidatesByTarget[entry.source.api to entry.movie.vodId] =
                                 target.candidates
+                            openedDetailKey = null
                             navController.navigate(
                                 SecondaryDestination.detailRoute(entry.source.api, entry.movie.vodId),
                             )
@@ -166,13 +172,18 @@ fun FreeTvNavHost(
                             playerController.start(lines, lineIndex, episodeIndex)
                             navController.navigate(SecondaryDestination.Player)
                         },
-                        onRetry = { source?.let { detailController.open(it, vodId, candidates) } },
+                        onRetry = { detailController.retry() },
                         onBack = { navController.popBackStack() },
                     )
                     LaunchedEffect(sourceApi, vodId, source) {
+                        val targetKey = sourceApi to vodId
                         if (source != null) {
-                            detailController.open(source, vodId, candidates)
+                            if (openedDetailKey != targetKey) {
+                                detailController.open(source, vodId, candidates)
+                                openedDetailKey = targetKey
+                            }
                         } else {
+                            openedDetailKey = null
                             detailController.failOpen()
                         }
                     }
