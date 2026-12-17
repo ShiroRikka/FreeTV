@@ -113,6 +113,15 @@ fun DetailScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
+                    val meta = listOfNotNull(detail.year, detail.category, detail.remarks)
+                        .joinToString(" · ")
+                    if (meta.isNotEmpty()) {
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     detail.synopsis?.let { synopsis ->
                         Text(
                             text = synopsis,
