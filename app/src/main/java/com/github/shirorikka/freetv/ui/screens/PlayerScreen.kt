@@ -4,35 +4,46 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,35 +51,45 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.cast.CastDevice
+import com.github.shirorikka.freetv.data.user.UserData
 import com.github.shirorikka.freetv.ui.cast.ActiveCast
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.cast.CastMode
 import com.github.shirorikka.freetv.ui.cast.CastUiState
 import com.github.shirorikka.freetv.ui.player.PlayerController
+import com.github.shirorikka.freetv.ui.player.PlayerLogic
 import com.github.shirorikka.freetv.ui.player.PlayerUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
- * 播放页：ExoPlayer 播放当前线路当前集的 m3u8/HLS 流。
+ * 播放页：全屏沉浸式 ExoPlayer 画面 + 自绘 Compose 控制层。
  *
+ * - ExoPlayer 只作为渲染表面（[PlayerView.useController] = false），所有控制由
+ *   自绘控制层完成：播放/暂停、进度条拖动、倍速菜单（0.5X–2X，偏好持久化）、
+ *   锁定/解锁、全屏横竖屏切换、投屏与设置入口；
+ * - 单击画面显隐控制层，播放中 3.5 秒无操作自动隐藏；播放期间屏幕常亮；
  * - 播放失败（403/超时/解码错误）时显示错误 + 一键"重试并切换线路"，
- *   点击后从下一条未失败线路重试（状态机见 [PlayerController]）；
- * - 全部线路失败时显示明确失败提示并提供返回按钮，用户不会困在错误页；
- * - 暂停/进度拖动由 PlayerView 自带控制器提供；音量/亮度为本页自绘滑杆；
- * - 顶栏"投屏"打开直投面板：发现局域网 DLNA 设备、选择后把当前线路地址推给
- *   电视（状态机见 [CastController]）。
+ *   全部线路失败时显示明确失败提示并提供返回按钮，行为与既有逻辑一致；
+ * - 顶栏"投屏"打开投屏面板（[CastPanel] / [CastStatusBar]），流程与既有投屏一致；
+ * - 锁定状态只保留解锁与必要返回，系统返回键仍可离开播放页。
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -80,6 +101,9 @@ fun PlayerScreen(
     val state by controller.state.collectAsState()
     val cast by castController.state.collectAsState()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     // 中转投屏的前台服务通知在 Android 13+ 需要通知权限；拒绝只影响通知可见性
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -96,7 +120,57 @@ fun PlayerScreen(
         }
     }
 
+    // 进度刷新：控制层显示当前播放位置与总时长
+    LaunchedEffect(player) {
+        while (isActive) {
+            controller.refreshProgress()
+            delay(PROGRESS_REFRESH_MILLIS)
+        }
+    }
+
     val activity = context.findActivity()
+
+    // 沉浸式全屏：进入播放页隐藏系统栏，离开时恢复
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val insetsController = window?.let { w ->
+            WindowCompat.getInsetsController(w, w.decorView).also { insets ->
+                insets.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                insets.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // 播放期间屏幕常亮；暂停/离开播放页时清除标记，避免耗电
+    val isPlaying = state.isPlaying
+    DisposableEffect(activity, isPlaying) {
+        val window = activity?.window
+        if (window != null) {
+            if (isPlaying) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        onDispose {
+            if (isPlaying) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
+    // 离开播放页恢复系统默认方向策略（Activity 处理配置变化不重建，旋转不打断播放）
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // 音量/亮度：沿用原有自绘滑杆；亮度只在用户拖动后写窗口
     var volume by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(volume) { player.volume = volume }
 
@@ -131,56 +205,186 @@ fun PlayerScreen(
         }
     }
 
-    Column(
+    // 控制层局部 UI 状态
+    var speedMenuOpen by remember { mutableStateOf(false) }
+    var settingsVisible by remember { mutableStateOf(false) }
+    var seekingPositionMs by remember { mutableStateOf<Long?>(null) }
+    // 每次交互递增：重置自动隐藏计时并显示控制层
+    var interactionTick by remember { mutableIntStateOf(0) }
+    val touch: () -> Unit = {
+        interactionTick++
+        controller.onUserInteraction()
+    }
+
+    // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、菜单未展开时）
+    LaunchedEffect(
+        state.controlsVisible,
+        state.isPlaying,
+        state.locked,
+        state.showError,
+        state.allLinesFailed,
+        cast.sheetVisible,
+        speedMenuOpen,
+        settingsVisible,
+        interactionTick,
+    ) {
+        val shouldAutoHide = state.controlsVisible &&
+            state.isPlaying &&
+            !state.locked &&
+            !state.showError &&
+            !state.allLinesFailed &&
+            !cast.sheetVisible &&
+            !speedMenuOpen &&
+            !settingsVisible
+        if (!shouldAutoHide) return@LaunchedEffect
+        delay(CONTROLS_AUTO_HIDE_MILLIS)
+        speedMenuOpen = false
+        seekingPositionMs = null
+        controller.hideControls()
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        PlayerHeader(
-            state = state,
-            onBack = onBack,
-            onCast = castController::open,
-            // 没有可播的集就没有可投的内容，不给出无效入口
-            showCast = state.canPlay,
+        // 视频渲染表面：禁用 PlayerView 内置控制，由下方 Compose 控制层接管
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    this.player = player
+                }
+            },
+            update = { view -> if (view.player !== player) view.player = player },
+            modifier = Modifier.fillMaxSize(),
         )
 
+        // 单击画面显隐控制层（位于控件之下，不遮挡按钮/滑杆/面板）
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f),
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = true
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                        this.player = player
-                    }
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    if (state.showError || state.allLinesFailed) return@clickable
+                    speedMenuOpen = false
+                    settingsVisible = false
+                    interactionTick++
+                    controller.toggleControls()
                 },
-                modifier = Modifier.fillMaxSize(),
-            )
+        )
 
-            when {
-                // 全部线路失败：明确失败提示，用户不会困在错误页
-                state.allLinesFailed -> AllLinesFailedOverlay(onBack)
-                // 单条线路失败：错误 + 一键"重试并切换线路"
-                state.showError -> PlaybackErrorOverlay(
-                    onRetryAndSwitch = controller::retryAndSwitchLine,
-                    onBack = onBack,
-                )
-            }
+        // 缓冲指示（自定义控制层里显示，替代 PlayerView 内置缓冲圈）
+        if (state.buffering && !state.showError && !state.allLinesFailed && !state.locked) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                color = Color.White,
+            )
         }
 
-        // 投屏面板展开时可能比剩余空间更高：单独放进可滚动区域占满剩余高度，
-        // 不把面板塞进视频区（视频区要保持 16:9），也不影响下方滑杆的拖动
-        if (cast.visible) {
-            Column(
+        // 锁定状态：只保留解锁与必要返回
+        if (state.locked) {
+            LockedControls(
+                onBack = onBack,
+                onUnlock = {
+                    interactionTick++
+                    controller.toggleLock()
+                },
                 modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(16.dp),
+            )
+        } else if (state.controlsVisible && !state.showError && !state.allLinesFailed) {
+            PlayerTopBar(
+                state = state,
+                onBack = {
+                    touch()
+                    onBack()
+                },
+                onCast = {
+                    touch()
+                    castController.open()
+                },
+                onSettings = {
+                    touch()
+                    settingsVisible = !settingsVisible
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                    .statusBarsPadding(),
+            )
+
+            PlayerBottomBar(
+                state = state,
+                seekingPositionMs = seekingPositionMs,
+                speedMenuOpen = speedMenuOpen,
+                isLandscape = isLandscape,
+                onTogglePlayPause = {
+                    touch()
+                    controller.togglePlayPause()
+                },
+                onSeekChange = { fraction ->
+                    touch()
+                    val duration = state.durationMs
+                    seekingPositionMs = if (duration > 0L) {
+                        (duration * fraction).toLong().coerceIn(0L, duration)
+                    } else {
+                        0L
+                    }
+                },
+                onSeekFinished = {
+                    seekingPositionMs?.let { controller.seekTo(it) }
+                    seekingPositionMs = null
+                    interactionTick++
+                },
+                onSpeedMenuOpen = {
+                    touch()
+                    speedMenuOpen = true
+                },
+                onSpeedMenuDismiss = { speedMenuOpen = false },
+                onSpeedSelected = { speed ->
+                    controller.setSpeed(speed)
+                    speedMenuOpen = false
+                    interactionTick++
+                },
+                onToggleOrientation = {
+                    touch()
+                    activity?.requestedOrientation = if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    }
+                },
+                onLock = {
+                    touch()
+                    controller.toggleLock()
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+            )
+        }
+
+        // 投屏面板展开时悬浮在画面中央（可滚动，避免小屏被裁切）
+        if (cast.visible && cast.sheetVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 88.dp, bottom = 144.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                if (cast.sheetVisible) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     CastPanel(
                         cast = cast,
                         onModeSelect = { mode ->
@@ -199,46 +403,77 @@ fun PlayerScreen(
                         onClose = castController::close,
                         onStop = castController::stop,
                     )
-                } else {
-                    cast.active?.let { active ->
-                        CastStatusBar(
-                            active = active,
-                            needsRecast = cast.needsRecast,
-                            onRecast = castController::open,
-                            onStop = castController::stop,
-                        )
-                    }
                 }
+            }
+        } else if (cast.visible) {
+            cast.active?.let { active ->
+                CastStatusBar(
+                    active = active,
+                    needsRecast = cast.needsRecast,
+                    onRecast = castController::open,
+                    onStop = castController::stop,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 136.dp),
+                )
             }
         }
 
-        if (state.canPlay && !state.allLinesFailed && !cast.sheetVisible) {
-            AdjusterPanel(
+        // 设置面板：音量/亮度滑杆（后续票在此基础上追加自动下一集等开关）
+        if (settingsVisible && !state.locked && !state.showError && !state.allLinesFailed) {
+            SettingsPanel(
                 volume = volume,
-                onVolumeChange = { volume = it },
+                onVolumeChange = {
+                    touch()
+                    volume = it
+                },
                 brightness = brightness,
                 onBrightnessChange = {
+                    touch()
                     brightnessTouched = true
                     brightness = it
                 },
+                onClose = {
+                    touch()
+                    settingsVisible = false
+                },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+            )
+        }
+
+        // 播放失败/全部线路失败的覆盖层始终位于最上层，按钮可点击且文案与既有行为一致
+        when {
+            // 全部线路失败：明确失败提示，用户不会困在错误页
+            state.allLinesFailed -> AllLinesFailedOverlay(onBack)
+            // 单条线路失败：错误 + 一键"重试并切换线路"
+            state.showError -> PlaybackErrorOverlay(
+                onRetryAndSwitch = {
+                    interactionTick++
+                    controller.retryAndSwitchLine()
+                },
+                onBack = onBack,
             )
         }
     }
 }
 
 @Composable
-private fun PlayerHeader(
+private fun PlayerTopBar(
     state: PlayerUiState,
     onBack: () -> Unit,
     onCast: () -> Unit,
-    showCast: Boolean,
+    onSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier
+            .background(OVERLAY_BAR_COLOR)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(onClick = onBack) { Text(stringResource(R.string.player_back)) }
         Column(modifier = Modifier.weight(1f)) {
@@ -246,18 +481,185 @@ private fun PlayerHeader(
                 text = state.currentEpisode?.name ?: stringResource(R.string.player_no_episode),
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             state.currentLineName?.let { name ->
                 Text(
                     text = name,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.LightGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (showCast) {
+        // 没有可播的集就没有可投的内容，不给出无效入口
+        if (state.canPlay) {
             Button(onClick = onCast) { Text(stringResource(R.string.cast_title)) }
         }
+        TextButton(onClick = onSettings) {
+            Text(text = stringResource(R.string.player_settings), color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun PlayerBottomBar(
+    state: PlayerUiState,
+    seekingPositionMs: Long?,
+    speedMenuOpen: Boolean,
+    isLandscape: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
+    onSpeedMenuOpen: () -> Unit,
+    onSpeedMenuDismiss: () -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onToggleOrientation: () -> Unit,
+    onLock: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val duration = state.durationMs
+    val shownPosition = (seekingPositionMs ?: state.positionMs).coerceIn(0L, maxOf(duration, 0L))
+    val sliderFraction = if (duration > 0L) {
+        (shownPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Column(
+        modifier = modifier
+            .background(OVERLAY_BAR_COLOR)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(onClick = onTogglePlayPause) {
+                Text(
+                    stringResource(
+                        if (state.isPlaying) R.string.player_pause else R.string.player_play,
+                    ),
+                )
+            }
+            Text(
+                text = PlayerLogic.formatTime(shownPosition),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+            )
+            Slider(
+                value = sliderFraction,
+                onValueChange = onSeekChange,
+                onValueChangeFinished = onSeekFinished,
+                enabled = duration > 0L,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = PlayerLogic.formatTime(duration),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                TextButton(onClick = onSpeedMenuOpen) {
+                    Text(
+                        text = stringResource(
+                            R.string.player_speed,
+                            PlayerLogic.speedLabel(state.speed),
+                        ),
+                        color = Color.White,
+                    )
+                }
+                DropdownMenu(
+                    expanded = speedMenuOpen,
+                    onDismissRequest = onSpeedMenuDismiss,
+                ) {
+                    UserData.PLAYER_SPEED_OPTIONS.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(PlayerLogic.speedLabel(option)) },
+                            onClick = { onSpeedSelected(option) },
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(onClick = onToggleOrientation) {
+                Text(
+                    text = stringResource(
+                        if (isLandscape) R.string.player_rotate_portrait
+                        else R.string.player_rotate_landscape,
+                    ),
+                    color = Color.White,
+                )
+            }
+            TextButton(onClick = onLock) {
+                Text(text = stringResource(R.string.player_lock), color = Color.White)
+            }
+        }
+    }
+}
+
+/** 锁定状态下的最小控制层：只保留解锁与必要返回。 */
+@Composable
+private fun LockedControls(
+    onBack: () -> Unit,
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(onClick = onBack) { Text(stringResource(R.string.player_back)) }
+        Button(onClick = onUnlock) { Text(stringResource(R.string.player_unlock)) }
+    }
+}
+
+@Composable
+private fun SettingsPanel(
+    volume: Float,
+    onVolumeChange: (Float) -> Unit,
+    brightness: Float,
+    onBrightnessChange: (Float) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 420.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(OVERLAY_PANEL_COLOR)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.player_settings_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onClose) {
+                Text(text = stringResource(R.string.cast_close), color = Color.White)
+            }
+        }
+        AdjusterPanel(
+            volume = volume,
+            onVolumeChange = onVolumeChange,
+            brightness = brightness,
+            onBrightnessChange = onBrightnessChange,
+        )
     }
 }
 
@@ -429,28 +831,34 @@ private fun CastStatusBar(
     needsRecast: Boolean,
     onRecast: () -> Unit,
     onStop: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier.card(horizontal = 24.dp, vertical = 8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 8.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(OVERLAY_PANEL_COLOR)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = stringResource(active.mode.statusRes(), active.device.name),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color.White,
         )
         if (active.mode == CastMode.Relay) {
             Text(
                 text = stringResource(R.string.cast_relay_active_note),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.LightGray,
             )
         }
         if (needsRecast) {
             Text(
                 text = stringResource(R.string.cast_stale_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color.LightGray,
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -538,20 +946,20 @@ private fun AdjusterPanel(
     onBrightnessChange: (Float) -> Unit,
 ) {
     Column(
-        modifier = Modifier.card(horizontal = 24.dp, vertical = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = stringResource(R.string.player_volume),
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color.White,
         )
         Slider(value = volume, onValueChange = onVolumeChange, valueRange = 0f..1f)
 
         Text(
             text = stringResource(R.string.player_brightness),
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color.White,
         )
         Slider(
             value = brightness.coerceAtLeast(MIN_BRIGHTNESS),
@@ -563,18 +971,31 @@ private fun AdjusterPanel(
 
 /** 播放页侧栏卡片的统一外观：整宽圆角卡片 + surface 背景 + 16dp 内边距。 */
 @Composable
-private fun Modifier.card(horizontal: Dp, vertical: Dp): Modifier = this
-    .fillMaxWidth()
-    .padding(horizontal = horizontal, vertical = vertical)
-    .clip(MaterialTheme.shapes.medium)
-    .background(MaterialTheme.colorScheme.surface)
-    .padding(16.dp)
+private fun Modifier.card(horizontal: androidx.compose.ui.unit.Dp, vertical: androidx.compose.ui.unit.Dp): Modifier =
+    this
+        .fillMaxWidth()
+        .padding(horizontal = horizontal, vertical = vertical)
+        .clip(MaterialTheme.shapes.medium)
+        .background(MaterialTheme.colorScheme.surface)
+        .padding(16.dp)
 
 /** 屏幕亮度最低不透全黑，保留可见性。 */
 private const val MIN_BRIGHTNESS = 0.05f
 
 /** 系统未设置亮度覆盖时的滑杆初始值。 */
 private const val DEFAULT_BRIGHTNESS = 1f
+
+/** 控制层顶部/底部栏的半透明底色。 */
+private val OVERLAY_BAR_COLOR = Color(0xB3000000)
+
+/** 浮层面板（投屏/设置/投屏状态）底色。 */
+private val OVERLAY_PANEL_COLOR = Color(0xF21E1E1E)
+
+/** 播放中无操作后自动隐藏控制层的等待时间。 */
+private const val CONTROLS_AUTO_HIDE_MILLIS = 3_500L
+
+/** 进度刷新间隔：控制层显示当前播放位置的精度。 */
+private const val PROGRESS_REFRESH_MILLIS = 500L
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

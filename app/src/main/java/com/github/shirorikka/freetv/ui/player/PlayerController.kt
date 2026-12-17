@@ -4,23 +4,41 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import com.github.shirorikka.freetv.data.detail.PlayLine
+import com.github.shirorikka.freetv.data.user.InMemoryUserDataStore
+import com.github.shirorikka.freetv.data.user.UserData
+import com.github.shirorikka.freetv.data.user.UserDataStore
 import com.github.shirorikka.freetv.ui.cast.CastController
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * 播放页状态持有者：持有 [PlayerUiState]，把"播放失败"与"重试并切换线路"
  * 两个事件翻译成 [PlayerLogic] 的状态变化，并驱动 ExoPlayer 换源。
  *
+ * 同时承担自定义控制层的全部动作：播放/暂停、拖动进度、倍速切换（即时生效并
+ * 经 [UserDataStore] 持久化，下次进入播放页恢复）、锁定/解锁、控制层显隐。
+ *
  * 线路/集变化时把当前地址喂给 [castController]：播放页的投屏状态由它持有，
  * 本类只负责在正确时机通知"播的内容换了"。
  *
  * ExoPlayer 的具体实例由 UI 层创建（需要 Context），本类只通过 [attach]/
- * [release] 观察其错误事件，因此可以在 JVM 上单测状态机本身。
+ * [release] 观察其事件并下发命令，因此可以在 JVM 上单测状态机与播放器委托。
+ *
+ * @param userDataStore 倍速偏好持久化；默认纯内存实现便于测试。
+ * @param scope 读取/写入倍速偏好的协程作用域；生产由 Activity 注入主线程作用域，
+ *   确保对播放器的调用发生在 ExoPlayer 的 applicaton 线程上。
  */
 class PlayerController(
     private val castController: CastController,
+    private val userDataStore: UserDataStore = InMemoryUserDataStore(),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
 ) {
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -28,35 +46,74 @@ class PlayerController(
 
     private var player: Player? = null
     private var lastMediaUrl: String? = null
+    /** 用户本次会话是否已手动改过倍速：冷启动迟到的持久化旧值不能覆盖新选择。 */
+    private var speedChosenByUser = false
 
-    private val errorListener = object : Player.Listener {
+    private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             onPlaybackFailed()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { current ->
+                PlayerLogic.setPlaying(current, isPlaying).let {
+                    if (isPlaying) it.copy(buffering = false, playbackEnded = false) else it
+                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _state.update { current ->
+                PlayerLogic.setBuffering(current, playbackState == Player.STATE_BUFFERING)
+                    .copy(playbackEnded = playbackState == Player.STATE_ENDED)
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            _state.update { current ->
+                PlayerLogic.withProgress(
+                    state = current,
+                    positionMs = newPosition.positionMs,
+                    durationMs = current.durationMs,
+                )
+            }
         }
     }
 
     /**
      * 进入播放页：用详情页的线路列表与用户点选的线路/集初始化状态。
-     * 集下标越界时退回该线路第 0 集。
+     * 集下标越界时退回该线路第 0 集。保留当前会话的倍速选择并恢复持久化倍速。
      */
     fun start(lines: List<PlayLine>, lineIndex: Int, episodeIndex: Int) {
+        val currentSpeed = _state.value.speed
         val initial = PlayerUiState.from(lines)
         val onLine = PlayerLogic.selectLine(initial, lineIndex)
         // 先清掉初始选中的第 0 集，再按用户点选的下标选集（越界时 selectEpisode 忽略）
         _state.value = PlayerLogic.selectEpisode(
             onLine.copy(episodeIndex = null),
             episodeIndex,
+        ).copy(
+            speed = currentSpeed,
+            locked = false,
+            controlsVisible = true,
         )
+        loadSpeedPreference()
         notifyCastMedia()
         loadCurrent()
     }
 
-    /** 绑定播放器实例并加载当前集；重复调用会换绑。 */
+    /** 绑定播放器实例并加载当前集；重复调用会换绑。新绑定时应用上次选中的倍速。 */
     fun attach(player: Player) {
         if (this.player === player) return
-        this.player?.removeListener(errorListener)
+        this.player?.removeListener(playerListener)
         this.player = player
-        player.addListener(errorListener)
+        player.addListener(playerListener)
+        applySpeed(_state.value.speed)
+        syncFromPlayer(player)
         loadCurrent()
     }
 
@@ -64,9 +121,12 @@ class PlayerController(
      * 解绑播放器。同时清掉 [lastMediaUrl]：UI 层每次进入播放页都会新建一个
      * ExoPlayer，若保留上次的地址，[loadCurrent] 会误判"地址未变"而跳过
      * setMediaItem，导致新播放器没有媒体源（黑屏且不报错）。
+     *
+     * 状态（含当前倍速）保留：下次 start() 覆盖线路/集并重新读取持久化偏好，
+     * 使同一会话内离开再进入仍保持倍速。
      */
     fun release() {
-        player?.removeListener(errorListener)
+        player?.removeListener(playerListener)
         player = null
         lastMediaUrl = null
     }
@@ -92,6 +152,127 @@ class PlayerController(
         // 切换线路后地址必然变化；若目标地址与上次相同则强制重建（重试语义）
         notifyCastMedia()
         loadCurrent(reload = true)
+    }
+
+    // ---- 自定义控制层动作 ----
+
+    /** 播放/暂停：已播放则暂停，否则播放；播完后再点从头开始。 */
+    fun togglePlayPause() {
+        val target = player ?: return
+        if (target.isPlaying) {
+            target.pause()
+            _state.update { PlayerLogic.setPlaying(it, false) }
+            return
+        }
+        if (target.playbackState == Player.STATE_ENDED) {
+            target.seekTo(0L)
+            _state.update { PlayerLogic.withProgress(it, positionMs = 0L) }
+        }
+        target.play()
+        _state.update { PlayerLogic.setPlaying(it, true).copy(playbackEnded = false) }
+    }
+
+    /** 拖动进度条到指定毫秒；收敛到 0..当前总时长后交给播放器。 */
+    fun seekTo(positionMs: Long) {
+        val target = player ?: return
+        val duration = _state.value.durationMs
+        val clamped = if (duration > 0L) positionMs.coerceIn(0L, duration) else positionMs.coerceAtLeast(0L)
+        target.seekTo(clamped)
+        _state.update { PlayerLogic.withProgress(it, positionMs = clamped) }
+    }
+
+    /** 刷新进度（UI 在播放页可见期间定时调用）：读取播放器当前进度与总时长。 */
+    fun refreshProgress() {
+        val target = player ?: return
+        val rawDuration = target.duration
+        val rawPosition = target.currentPosition
+        _state.update { current ->
+            PlayerLogic.withProgress(
+                state = current,
+                positionMs = rawPosition,
+                durationMs = if (rawDuration > 0L) rawDuration else current.durationMs,
+            )
+        }
+    }
+
+    /**
+     * 选择倍速：规范化后立即作用到播放器，并异步持久化到 [userDataStore]；
+     * 持久化失败不撤销本次会话已生效的倍速。
+     */
+    fun setSpeed(speed: Float) {
+        val normalized = PlayerLogic.normalizeSpeed(speed)
+        speedChosenByUser = true
+        _state.update { PlayerLogic.setSpeed(it, normalized) }
+        applySpeed(normalized)
+        scope.launch {
+            try {
+                userDataStore.update { it.copy(playerSpeed = normalized) }
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                // 持久化失败不崩溃；下次启动回退到上次成功保存的倍速
+            }
+        }
+    }
+
+    /** 锁定/解锁控制层；解锁后控制层保持可见。 */
+    fun toggleLock() {
+        _state.update { PlayerLogic.toggleLocked(it) }
+    }
+
+    /** 单击画面：切换控制层显隐（锁定时无效，保持解锁入口可见）。 */
+    fun toggleControls() {
+        _state.update { PlayerLogic.toggleControls(it) }
+    }
+
+    /** 任意交互：显示控制层（由页面重置自动隐藏计时）。 */
+    fun onUserInteraction() {
+        _state.update { PlayerLogic.showControls(it) }
+    }
+
+    /** 显示控制层。 */
+    fun showControls() {
+        _state.update { PlayerLogic.showControls(it) }
+    }
+
+    /** 一段时间无操作后自动隐藏控制层（锁定时无效）。 */
+    fun hideControls() {
+        _state.update { PlayerLogic.hideControls(it) }
+    }
+
+    /** 读取持久化倍速并应用；用户已手动选择过则不被迟到的旧值覆盖。 */
+    private fun loadSpeedPreference() {
+        scope.launch {
+            val stored = try {
+                userDataStore.read().normalizedPlayerSpeed
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                UserData.DEFAULT_PLAYER_SPEED
+            }
+            if (speedChosenByUser) return@launch
+            _state.update { PlayerLogic.setSpeed(it, stored) }
+            applySpeed(stored)
+        }
+    }
+
+    private fun applySpeed(speed: Float) {
+        player?.setPlaybackSpeed(PlayerLogic.normalizeSpeed(speed))
+    }
+
+    /** 绑定时从播放器同步一次当前播放/缓冲/进度，避免控制层显示与实际不一致。 */
+    private fun syncFromPlayer(target: Player) {
+        val current = _state.value
+        val rawDuration = target.duration
+        _state.value = PlayerLogic.withProgress(
+            state = current.copy(
+                isPlaying = target.isPlaying,
+                buffering = target.playbackState == Player.STATE_BUFFERING,
+                playbackEnded = target.playbackState == Player.STATE_ENDED,
+            ),
+            positionMs = target.currentPosition,
+            durationMs = if (rawDuration > 0L) rawDuration else current.durationMs,
+        )
     }
 
     /**

@@ -1,5 +1,7 @@
 package com.github.shirorikka.freetv.data.user
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -8,8 +10,40 @@ import kotlinx.serialization.Serializable
  * 后续票在此追加收藏、播放记录、搜索历史、播放器与播放源偏好等字段：
  * 每个新字段都必须带默认值，保证旧数据与缺失字段可读；
  * 已有字段不要改名（会丢失已保存的用户偏好）。
+ *
+ * @param themeMode 主题偏好，默认跟随系统。
+ * @param playerSpeed 播放倍速偏好（见 [PLAYER_SPEED_OPTIONS]），默认 1.0 倍速。
+ *   默认值不写入 JSON（保持与旧版本存储格式兼容）；读取到非法值时由
+ *   [sanitized] 回退为 [DEFAULT_PLAYER_SPEED]。
  */
 @Serializable
 data class UserData(
     val themeMode: ThemeMode = ThemeMode.System,
-)
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val playerSpeed: Float = DEFAULT_PLAYER_SPEED,
+) {
+    /**
+     * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
+     * 未知档位）一律回退到 1.0 倍速。
+     */
+    val normalizedPlayerSpeed: Float
+        get() = normalizePlayerSpeed(playerSpeed)
+
+    /** 去除非法字段值后的快照；写入存储前与从存储读出后都调用。 */
+    fun sanitized(): UserData =
+        if (playerSpeed == normalizedPlayerSpeed) this
+        else copy(playerSpeed = normalizedPlayerSpeed)
+
+    companion object {
+        const val DEFAULT_PLAYER_SPEED = 1.0f
+
+        /** 倍速菜单的可选值，按从小到大排列。 */
+        val PLAYER_SPEED_OPTIONS: List<Float> =
+            listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+
+        /** 把任意输入规范为菜单内的倍速；非法值回退 [DEFAULT_PLAYER_SPEED]。 */
+        fun normalizePlayerSpeed(speed: Float): Float =
+            if (speed in PLAYER_SPEED_OPTIONS) speed else DEFAULT_PLAYER_SPEED
+    }
+}
