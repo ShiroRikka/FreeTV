@@ -2,7 +2,10 @@ package com.github.shirorikka.freetv.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.github.shirorikka.freetv.data.user.ThemeMode
+import com.github.shirorikka.freetv.data.user.UserData
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,5 +45,20 @@ class ThemeTest {
     fun darkSchemeIsNotTheSameAsLightScheme() {
         assertTrue(FreeTVLightColorScheme.surface != FreeTVDarkColorScheme.surface)
         assertTrue(FreeTVLightColorScheme.onSurfaceVariant != FreeTVDarkColorScheme.onSurfaceVariant)
+    }
+
+    /** 首次启动默认主题为跟随系统：系统深浅色决定实际配色。 */
+    @Test
+    fun defaultThemeModeFollowsSystemDarkness() {
+        assertEquals(ThemeMode.System, UserData().themeMode)
+        assertFalse(ThemeMode.System.useDarkColors(systemInDarkTheme = false))
+        assertTrue(ThemeMode.System.useDarkColors(systemInDarkTheme = true))
+    }
+
+    /** 手动浅色/深色覆盖系统深浅色。 */
+    @Test
+    fun lightAndDarkModesOverrideSystemDarkness() {
+        assertFalse(ThemeMode.Light.useDarkColors(systemInDarkTheme = true))
+        assertTrue(ThemeMode.Dark.useDarkColors(systemInDarkTheme = false))
     }
 }

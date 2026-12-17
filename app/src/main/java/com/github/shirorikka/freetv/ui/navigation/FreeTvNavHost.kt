@@ -36,6 +36,8 @@ import com.github.shirorikka.freetv.ui.screens.FavoritesScreen
 import com.github.shirorikka.freetv.ui.screens.MineScreen
 import com.github.shirorikka.freetv.ui.screens.PlayerScreen
 import com.github.shirorikka.freetv.ui.screens.SearchScreen
+import com.github.shirorikka.freetv.ui.settings.AppInfo
+import com.github.shirorikka.freetv.ui.settings.SettingsController
 
 /**
  * 应用导航骨架：一级 Tab（搜索/收藏/我的）共用底栏；
@@ -49,6 +51,8 @@ fun FreeTvNavHost(
     detailController: DetailController,
     playerController: PlayerController,
     castController: CastController,
+    settingsController: SettingsController,
+    appInfo: AppInfo,
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -120,7 +124,11 @@ fun FreeTvNavHost(
                     FavoritesScreen()
                 }
                 composable(TopLevelDestination.Mine.route) {
-                    MineScreen(configController)
+                    MineScreen(
+                        configController = configController,
+                        settingsController = settingsController,
+                        appInfo = appInfo,
+                    )
                 }
                 composable(
                     route = SecondaryDestination.Detail,
