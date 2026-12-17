@@ -18,6 +18,7 @@ import com.github.shirorikka.freetv.data.source.OkHttpSourceApi
 import com.github.shirorikka.freetv.data.user.SharedPrefsUserDataStore
 import com.github.shirorikka.freetv.ui.cast.CastController
 import com.github.shirorikka.freetv.ui.config.ConfigController
+import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.navigation.FreeTvNavHost
 import com.github.shirorikka.freetv.ui.player.PlayerController
@@ -49,19 +50,24 @@ class MainActivity : ComponentActivity() {
                 store = SharedPrefsConfigStore(prefs),
             ),
         )
-        // 用户数据（主题偏好、播放倍速、搜索精确匹配开关等）全应用共享同一份持久化存储：
-        // 设置页、播放器与搜索页写的是同一份快照，读-改-写不会互相覆盖。
+        // 用户数据（主题偏好、播放倍速、搜索精确匹配开关、播放源启用与排序等）
+        // 全应用共享同一份持久化存储：设置页、播放器、搜索页与播放源管理写的是同一份快照，
+        // 读-改-写不会互相覆盖。
         val userDataStore = SharedPrefsUserDataStore(
             getSharedPreferences("freetv_user", MODE_PRIVATE),
         )
-        val searchController = SearchController(
-            repository = SearchRepository(sourceApi),
-            sourcesProvider = {
-                configController.state.value.config?.sources.orEmpty()
-            },
+        // 播放源管理（issue #27）：启用状态、排序与配置合并；搜索只拿到启用源且按保存顺序
+        val sourceSettingsController = SourceSettingsController(
+            configController = configController,
             userDataStore = userDataStore,
         )
-        // 冷启动读取已保存的精确匹配开关（读取完成前按默认开启展示）
+        val searchController = SearchController(
+            repository = SearchRepository(sourceApi),
+            sourcesProvider = sourceSettingsController::enabledSources,
+            userDataStore = userDataStore,
+        )
+        // 冷启动读取已保存的播放源偏好与精确匹配开关（读取完成前按默认展示）
+        sourceSettingsController.start()
         searchController.start()
 
         val detailController = DetailController(DetailRepository(sourceApi))
@@ -95,6 +101,7 @@ class MainActivity : ComponentActivity() {
             FreeTVTheme(darkTheme = themeMode.useDarkColors(isSystemInDarkTheme())) {
                 FreeTvNavHost(
                     configController = configController,
+                    sourceSettingsController = sourceSettingsController,
                     searchController = searchController,
                     detailController = detailController,
                     playerController = playerController,
