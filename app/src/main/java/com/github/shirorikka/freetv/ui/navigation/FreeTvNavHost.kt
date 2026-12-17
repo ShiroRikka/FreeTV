@@ -32,6 +32,7 @@ import com.github.shirorikka.freetv.ui.config.ConfigController
 import com.github.shirorikka.freetv.ui.config.SourceSettingsController
 import com.github.shirorikka.freetv.ui.detail.DetailController
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
+import com.github.shirorikka.freetv.ui.history.ContinueWatchingController
 import com.github.shirorikka.freetv.ui.history.PlayHistoryController
 import com.github.shirorikka.freetv.ui.player.PlaybackMovieInfo
 import com.github.shirorikka.freetv.ui.player.PlaybackResumeController
@@ -62,6 +63,7 @@ fun FreeTvNavHost(
     favoritesController: FavoritesController,
     playHistoryController: PlayHistoryController,
     playbackResumeController: PlaybackResumeController,
+    continueWatchingController: ContinueWatchingController,
     detailController: DetailController,
     playerController: PlayerController,
     castController: CastController,
@@ -151,6 +153,7 @@ fun FreeTvNavHost(
                     SearchScreen(
                         controller = searchController,
                         favoritesController = favoritesController,
+                        continueWatchingController = continueWatchingController,
                         onOpenMovie = { target ->
                             val entry = target.entry
                             candidatesByTarget[entry.source.api to entry.movie.vodId] =
@@ -159,6 +162,33 @@ fun FreeTvNavHost(
                             navController.navigate(
                                 SecondaryDestination.detailRoute(entry.source.api, entry.movie.vodId),
                             )
+                        },
+                        onResumeContinue = { record ->
+                            // 继续观看续播（issue #37）：与历史续播相同的校验——按点击时的最新配置
+                            // 源与启用状态校验记录，成功则以记录的线路/集启动播放并进入播放页
+                            // （续播位置由 PlayerController 按记录恢复）；失败返回结果由搜索页温和提示
+                            val currentSources = configController.state.value.config?.sources.orEmpty()
+                            val enabledApis = sourceSettingsController
+                                .settingsFor(currentSources)
+                                .enabledSources
+                                .mapTo(HashSet()) { it.api }
+                            continueWatchingController.resume(
+                                record = record,
+                                sources = currentSources,
+                                enabledSourceApis = enabledApis,
+                            ) { lines, lineIndex, episodeIndex, movie ->
+                                playerController.start(lines, lineIndex, episodeIndex, movie)
+                                navController.navigate(SecondaryDestination.Player)
+                            }
+                        },
+                        onOpenContinueDetail = { record ->
+                            // 续播降级“去详情”：按记录的源与影片重新进入详情页（清掉残留候选并强制
+                            // 重新 open）；源已不在配置中时不会走到这里（canOpenDetail 为 false）
+                            val sourceApi = record.sourceApi.trim()
+                            val vodId = record.vodId.trim()
+                            candidatesByTarget.remove(sourceApi to vodId)
+                            openedDetailKey = null
+                            navController.navigate(SecondaryDestination.detailRoute(sourceApi, vodId))
                         },
                         configStatus = searchConfigStatus,
                         onOpenMine = { navigateToTopLevel(TopLevelDestination.Mine.route) },

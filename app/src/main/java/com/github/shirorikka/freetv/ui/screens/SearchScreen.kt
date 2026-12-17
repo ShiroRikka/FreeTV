@@ -14,13 +14,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +39,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -45,12 +53,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,14 +75,25 @@ import com.github.shirorikka.freetv.data.search.SourceFailureReason
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.data.user.Favorite
 import com.github.shirorikka.freetv.data.user.FavoriteKey
+import com.github.shirorikka.freetv.data.user.PlayRecord
 import com.github.shirorikka.freetv.data.user.SearchHistoryEntry
 import com.github.shirorikka.freetv.ui.components.FavoriteToggleButton
 import com.github.shirorikka.freetv.ui.components.PosterImage
 import com.github.shirorikka.freetv.ui.favorites.FavoritesController
 import com.github.shirorikka.freetv.ui.favorites.favoriteForOpenEntry
+import com.github.shirorikka.freetv.ui.history.ContinueWatchingController
+import com.github.shirorikka.freetv.ui.history.ResumeOutcome
+import com.github.shirorikka.freetv.ui.history.formatPlaybackClock
+import com.github.shirorikka.freetv.ui.history.historyEpisodeLabel
+import com.github.shirorikka.freetv.ui.history.historyKey
+import com.github.shirorikka.freetv.ui.history.historyLineLabel
+import com.github.shirorikka.freetv.ui.history.playbackProgressFraction
+import com.github.shirorikka.freetv.ui.player.ResumeResult
 import com.github.shirorikka.freetv.ui.search.SearchConfigStatus
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按「规整片名 + 年份」
@@ -91,14 +112,22 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
  * 的收藏状态（issue #29）：键为该源 api + vodId，与从卡片进入详情的主源一致；
  * 状态来自共享的 [FavoritesController]，与详情页、收藏 Tab 实时同步。
  *
- * 搜索首屏（尚未发起搜索，issue #28）：搜索框下方展示搜索状态引导与“最近搜索”。
+ * 搜索首屏（尚未发起搜索，issue #28）：搜索框下方展示搜索状态引导、继续观看与“最近搜索”。
  * - 有效搜索发起时由控制器写入搜索历史（规整去重、重复搜索置顶、最多 20 条）；
  *   最近搜索 chips 点击即用该关键词发起搜索，每条可单独移除，也可一键清空；
- *   无历史时不展示空 chips 区；继续观看区由后续票加入。
+ *   无历史时不展示空 chips 区。
+ * - “继续观看”（issue #37）：展示 [ContinueWatchingController.items]（只因未看完且位置 > 0
+ *   的记录按更新时间倒序），横向卡片含封面、片名、线路/集与进度；没有可续看条目不渲染该区。
+ *   点击卡片经 [onResumeContinue] 按记录的源/线路/集/位置续播，进行中显示“正在打开…”并避免
+ *   重复点击；源已移除/禁用、详情拉取失败、线路或集失效时以 Snackbar 明确提示，可按结果
+ *   提供的“去详情”动作（[onOpenContinueDetail]）回详情重新选择，不崩溃。
  * - 无可用播放源时给出明确引导：配置加载中显示进度；未配置/全部禁用可前往“我的”配置；
  *   配置加载失败可重试或前往“我的”检查配置。此时搜索入口禁用，避免空源搜索。
  *
  * @param configStatus 当前播放源配置状态（由导航层根据配置与已启用源计算）。
+ * @param onResumeContinue 点击“继续观看”卡片续播：成功时由导航层启动播放并进入播放页，
+ *   失败时返回带提示文案与降级标记的 [ResumeOutcome]。
+ * @param onOpenContinueDetail 续播失败后用户点击“去详情”：按记录对应的播放源与影片进入详情页。
  * @param onOpenMine 前往“我的”Tab（配置/启用播放源）。
  * @param onRetryConfig 重新加载播放源配置（仅配置加载失败时提供）。
  */
@@ -106,7 +135,10 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
 fun SearchScreen(
     controller: SearchController,
     favoritesController: FavoritesController,
+    continueWatchingController: ContinueWatchingController,
     onOpenMovie: (MovieOpenTarget) -> Unit,
+    onResumeContinue: suspend (PlayRecord) -> ResumeOutcome,
+    onOpenContinueDetail: (PlayRecord) -> Unit,
     configStatus: SearchConfigStatus = SearchConfigStatus.Ready,
     onOpenMine: () -> Unit = {},
     onRetryConfig: () -> Unit = {},
@@ -114,100 +146,151 @@ fun SearchScreen(
     val state by controller.state.collectAsState()
     val favorites by favoritesController.favorites.collectAsState()
     val favoriteKeys = remember(favorites) { favorites.mapTo(HashSet()) { it.key } }
+    val continueWatching by continueWatchingController.items.collectAsState()
     var keywordText by rememberSaveable { mutableStateOf("") }
     var failuresExpanded by rememberSaveable { mutableStateOf(false) }
+    var resumingKey by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val openDetailLabel = stringResource(R.string.continue_watching_open_detail)
     val canSearch = configStatus == SearchConfigStatus.Ready
+
+    // 播放器在播放页直接写存储，不经过历史控制器：进入搜索首屏/从播放页或详情返回时刷新
+    LaunchedEffect(Unit) { continueWatchingController.refresh() }
 
     // 新搜索开始时收起失败面板；结果返回后若仍有失败源可再次展开
     LaunchedEffect(state.searching) {
         if (state.searching) failuresExpanded = false
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.screen_search_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        OutlinedTextField(
-            value = keywordText,
-            onValueChange = { keywordText = it },
-            label = { Text(stringResource(R.string.search_keyword_label)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = { if (canSearch) controller.search(keywordText) },
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Button(
-            onClick = { controller.search(keywordText) },
-            enabled = keywordText.isNotBlank() && !state.searching && canSearch,
-            modifier = Modifier.fillMaxWidth(),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(stringResource(R.string.search_action))
-        }
+            Text(
+                text = stringResource(R.string.screen_search_title),
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
 
-        ExactMatchToggle(
-            enabled = state.exactMatchEnabled,
-            onEnabledChange = controller::setExactMatchEnabled,
+            OutlinedTextField(
+                value = keywordText,
+                onValueChange = { keywordText = it },
+                label = { Text(stringResource(R.string.search_keyword_label)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { if (canSearch) controller.search(keywordText) },
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Button(
+                onClick = { controller.search(keywordText) },
+                enabled = keywordText.isNotBlank() && !state.searching && canSearch,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.search_action))
+            }
+
+            ExactMatchToggle(
+                enabled = state.exactMatchEnabled,
+                onEnabledChange = controller::setExactMatchEnabled,
+            )
+
+            if (state.aggregate == null) {
+                SearchHome(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    configStatus = configStatus,
+                    history = state.searchHistory,
+                    continueWatching = continueWatching,
+                    resumingKey = resumingKey,
+                    canSearch = canSearch,
+                    onSearchRecent = { keyword ->
+                        if (canSearch) {
+                            keywordText = keyword
+                            controller.search(keyword)
+                        }
+                    },
+                    onRemoveRecent = controller::removeSearchHistory,
+                    onClearHistory = controller::clearSearchHistory,
+                    onOpenContinue = { record ->
+                        if (resumingKey == null) {
+                            resumingKey = record.historyKey()
+                            scope.launch {
+                                val outcome = try {
+                                    onResumeContinue(record)
+                                } catch (cause: CancellationException) {
+                                    throw cause
+                                } catch (cause: Exception) {
+                                    // 兜底：校验控制器不抛异常；意外失败也温和提示而不崩溃
+                                    ResumeOutcome(
+                                        result = ResumeResult.DetailFailed,
+                                        messageRes = R.string.resume_detail_failed,
+                                        canOpenDetail = false,
+                                    )
+                                } finally {
+                                    resumingKey = null
+                                }
+                                val messageRes = outcome.messageRes ?: return@launch
+                                val snackbarResult = snackbarHostState.showSnackbar(
+                                    message = context.getString(messageRes),
+                                    actionLabel = if (outcome.canOpenDetail) openDetailLabel else null,
+                                    duration = if (outcome.canOpenDetail) SnackbarDuration.Long
+                                    else SnackbarDuration.Short,
+                                )
+                                if (snackbarResult == SnackbarResult.ActionPerformed && outcome.canOpenDetail) {
+                                    onOpenContinueDetail(record)
+                                }
+                            }
+                        }
+                    },
+                    onOpenMine = onOpenMine,
+                    onRetryConfig = onRetryConfig,
+                )
+            } else {
+                SearchBody(
+                    state = state,
+                    failuresExpanded = failuresExpanded,
+                    favoriteKeys = favoriteKeys,
+                    onToggleFailures = { failuresExpanded = !failuresExpanded },
+                    onRetrySource = controller::retrySource,
+                    onSelectSource = controller::setSourceFilter,
+                    onToggleFavorite = favoritesController::toggleFavorite,
+                    onOpenMovie = onOpenMovie,
+                )
+            }
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter),
         )
-
-        if (state.aggregate == null) {
-            SearchHome(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                configStatus = configStatus,
-                history = state.searchHistory,
-                canSearch = canSearch,
-                onSearchRecent = { keyword ->
-                    if (canSearch) {
-                        keywordText = keyword
-                        controller.search(keyword)
-                    }
-                },
-                onRemoveRecent = controller::removeSearchHistory,
-                onClearHistory = controller::clearSearchHistory,
-                onOpenMine = onOpenMine,
-                onRetryConfig = onRetryConfig,
-            )
-        } else {
-            SearchBody(
-                state = state,
-                failuresExpanded = failuresExpanded,
-                favoriteKeys = favoriteKeys,
-                onToggleFailures = { failuresExpanded = !failuresExpanded },
-                onRetrySource = controller::retrySource,
-                onSelectSource = controller::setSourceFilter,
-                onToggleFavorite = favoritesController::toggleFavorite,
-                onOpenMovie = onOpenMovie,
-            )
-        }
     }
 }
 
 /**
- * 搜索首屏内容（issue #28）：播放源配置状态引导 + 最近搜索 chips（无历史时不渲染该区）。
- * 继续观看区由后续票在此之后加入。
+ * 搜索首屏内容（issue #28，issue #37）：播放源配置状态引导 + “继续观看”横向列表
+ * （没有可续看条目不渲染）+ 最近搜索 chips（无历史时不渲染该区）；均无内容时展示搜索提示。
  */
 @Composable
 private fun SearchHome(
     modifier: Modifier = Modifier,
     configStatus: SearchConfigStatus,
     history: List<SearchHistoryEntry>,
+    continueWatching: List<PlayRecord>,
+    resumingKey: String?,
     canSearch: Boolean,
     onSearchRecent: (String) -> Unit,
     onRemoveRecent: (String) -> Unit,
     onClearHistory: () -> Unit,
+    onOpenContinue: (PlayRecord) -> Unit,
     onOpenMine: () -> Unit,
     onRetryConfig: () -> Unit,
 ) {
@@ -220,6 +303,13 @@ private fun SearchHome(
             onOpenMine = onOpenMine,
             onRetryConfig = onRetryConfig,
         )
+        if (continueWatching.isNotEmpty()) {
+            ContinueWatchingSection(
+                records = continueWatching,
+                resumingKey = resumingKey,
+                onOpen = onOpenContinue,
+            )
+        }
         if (history.isNotEmpty()) {
             RecentSearchesSection(
                 history = history,
@@ -228,7 +318,7 @@ private fun SearchHome(
                 onRemove = onRemoveRecent,
                 onClear = onClearHistory,
             )
-        } else if (configStatus == SearchConfigStatus.Ready) {
+        } else if (configStatus == SearchConfigStatus.Ready && continueWatching.isEmpty()) {
             Text(
                 text = stringResource(R.string.search_home_hint),
                 style = MaterialTheme.typography.bodyMedium,
@@ -237,6 +327,134 @@ private fun SearchHome(
         }
     }
 }
+
+/**
+ * “继续观看”区（issue #37）：标题 + 横向滚动的海报卡片列表（只因未看完且位置 > 0 的
+ * 记录，按最近观看时间倒序）。卡片点击按记录的源/线路/集/位置续播。
+ */
+@Composable
+private fun ContinueWatchingSection(
+    records: List<PlayRecord>,
+    resumingKey: String?,
+    onOpen: (PlayRecord) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.continue_watching_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            lazyRowItems(
+                items = records,
+                key = { record -> record.historyKey() },
+            ) { record ->
+                ContinueWatchingCard(
+                    record = record,
+                    resuming = resumingKey == record.historyKey(),
+                    busy = resumingKey != null,
+                    onClick = { onOpen(record) },
+                )
+            }
+        }
+    }
+}
+
+/** “继续观看”单张卡片：2:3 封面（占位回退）、片名、线路/集、进度条与进度文案。 */
+@Composable
+private fun ContinueWatchingCard(
+    record: PlayRecord,
+    resuming: Boolean,
+    busy: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .width(112.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = !busy, onClick = onClick),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(2f / 3f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                PosterImage(posterUrl = record.posterUrl, title = record.title)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = record.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.history_line_episode,
+                        historyLineLabel(record),
+                        historyEpisodeLabel(record),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val fraction = playbackProgressFraction(record)
+                if (fraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                    )
+                }
+                Text(
+                    text = if (resuming) {
+                        stringResource(R.string.history_resuming)
+                    } else {
+                        continueWatchingProgressText(record)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** “继续观看”卡片的进度文案：只会出现在未看完且位置 > 0 的记录上，时长未知时只显示位置。 */
+@Composable
+private fun continueWatchingProgressText(record: PlayRecord): String =
+    if (record.durationMs > 0L) {
+        stringResource(
+            R.string.history_progress_with_duration,
+            formatPlaybackClock(record.positionMs),
+            formatPlaybackClock(record.durationMs),
+        )
+    } else {
+        stringResource(
+            R.string.history_progress_position_only,
+            formatPlaybackClock(record.positionMs),
+        )
+    }
 
 /**
  * 播放源配置状态引导：加载中显示进度；未配置/全部禁用引导前往“我的”；
