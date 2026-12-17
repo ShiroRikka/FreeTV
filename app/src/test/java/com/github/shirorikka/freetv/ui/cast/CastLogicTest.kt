@@ -219,4 +219,95 @@ class CastLogicTest {
         assertFalse(state.needsRecast)
         assertFalse(state.visible)
     }
+
+    /** 投屏入口默认直投，用户可切换到中转投屏；选择在面板收起/重开后保留。 */
+    @Test
+    fun defaultModeIsDirectAndUserCanChooseRelay() {
+        assertEquals(CastMode.Direct, withMedia().mode)
+
+        val relay = CastLogic.selectMode(withMedia(), CastMode.Relay)
+
+        assertEquals(CastMode.Relay, relay.mode)
+        assertTrue(relay.sheetVisible)
+        assertEquals(CastMode.Relay, CastLogic.close(relay).mode)
+        assertEquals(CastMode.Relay, CastLogic.open(CastLogic.close(relay)).mode)
+    }
+
+    /** 投屏请求进行中不允许切换模式：避免面板显示的模式与实际推出去的方式不一致。 */
+    @Test
+    fun modeCannotChangeWhileCasting() {
+        val started = CastLogic.castStarted(withMedia(), tv)
+
+        val state = CastLogic.selectMode(started, CastMode.Relay)
+
+        assertEquals(CastMode.Direct, state.mode)
+    }
+
+    /** 中转投屏记录推给电视的中转地址与实际媒体地址；换线路仍按媒体地址判断过期。 */
+    @Test
+    fun relayCastTracksProxyUrlAndSourceUrl() {
+        val proxyUrl = "http://192.168.1.5:8765/relay/token/abc"
+        val started = CastLogic.castStarted(
+            CastLogic.selectMode(withMedia(), CastMode.Relay),
+            tv,
+        )
+
+        val state = CastLogic.castSucceeded(
+            started,
+            tv,
+            proxyUrl,
+            mode = CastMode.Relay,
+            sourceUrl = line1Url,
+        )
+
+        assertEquals(ActiveCast(tv, proxyUrl, CastMode.Relay, line1Url), state.active)
+        assertFalse(state.needsRecast)
+        assertEquals(CastMode.Relay, state.active?.mode)
+
+        val switched = CastLogic.mediaChanged(state, line2Url, "第01集 · 线路2")
+        assertTrue(switched.needsRecast)
+    }
+
+    /** 中转代理无法启动：面板保留并给出明确原因（不是空白，也不假装投出）。 */
+    @Test
+    fun relayUnavailableIsReportedInPanel() {
+        val started = CastLogic.castStarted(
+            CastLogic.selectMode(withMedia(), CastMode.Relay),
+            tv,
+        )
+
+        val state = CastLogic.relayUnavailable(started)
+
+        assertFalse(state.casting)
+        assertNull(state.castingTo)
+        assertTrue(state.relayUnavailable)
+        assertFalse(state.castFailed)
+        assertTrue(state.sheetVisible)
+        assertNull(state.active)
+        assertFalse(state.castConnected)
+    }
+
+    /** 切换模式清掉上一次的失败提示，旧错误不跟着新模式显示。 */
+    @Test
+    fun selectingModeClearsStaleFailure() {
+        val failed = CastLogic.relayUnavailable(CastLogic.castStarted(withMedia(), tv))
+
+        val switched = CastLogic.selectMode(failed, CastMode.Direct)
+
+        assertFalse(switched.relayUnavailable)
+        assertFalse(switched.castFailed)
+        assertEquals(CastMode.Direct, switched.mode)
+    }
+
+    /** 停止投屏后保留用户选过的模式，下次投屏不用重选。 */
+    @Test
+    fun stopKeepsSelectedMode() {
+        val state = CastLogic.stop(
+            CastLogic.selectMode(casting(), CastMode.Relay),
+        )
+
+        assertEquals(CastMode.Relay, state.mode)
+        assertFalse(state.relayUnavailable)
+        assertNull(state.active)
+    }
 }

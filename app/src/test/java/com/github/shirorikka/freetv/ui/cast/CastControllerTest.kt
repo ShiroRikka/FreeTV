@@ -2,6 +2,7 @@ package com.github.shirorikka.freetv.ui.cast
 
 import com.github.shirorikka.freetv.data.cast.CastDevice
 import com.github.shirorikka.freetv.data.cast.DlnaCastApi
+import com.github.shirorikka.freetv.data.cast.RelayProxy
 import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.PlayLine
 import com.github.shirorikka.freetv.ui.player.PlayerController
@@ -63,9 +64,38 @@ class CastControllerTest {
         }
     }
 
+    /**
+     * 脚本化的中转代理：记录请求的媒体地址，返回可识别的代理地址；
+     * [available] 为 false 时模拟无局域网 / 前台服务不可用。
+     */
+    private class ScriptedRelayProxy(
+        var available: Boolean = true,
+    ) : RelayProxy {
+        val requestedUrls = mutableListOf<String>()
+        var stopCalls = 0
+
+        override suspend fun proxyUrlFor(mediaUrl: String): String? {
+            requestedUrls += mediaUrl
+            if (!available) return null
+            return PROXY_BASE + requestedUrls.size
+        }
+
+        override fun stop() {
+            stopCalls++
+        }
+
+        companion object {
+            const val PROXY_BASE = "http://192.168.1.5:8765/relay/token/"
+        }
+    }
+
     /** 投屏协程跑在测试调度器上，runTest 才能等到它们完成。 */
-    private fun TestScope.controller(api: DlnaCastApi): CastController = CastController(
+    private fun TestScope.controller(
+        api: DlnaCastApi,
+        relay: RelayProxy = ScriptedRelayProxy(),
+    ): CastController = CastController(
         castApi = api,
+        relayProxy = relay,
         scope = CoroutineScope(
             backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler),
         ),
@@ -192,5 +222,172 @@ class CastControllerTest {
         assertNull(state.active)
         assertFalse(state.castConnected)
         assertTrue(api.stopCalls >= 1)
+    }
+
+    /** 用户切换投屏方式反映到状态；直投默认不启动中转代理。 */
+    @Test
+    fun selectingModeIsReflectedInState() = runTest {
+        val controller = controller(ScriptedDlnaCastApi())
+
+        assertEquals(CastMode.Direct, controller.state.value.mode)
+        controller.selectMode(CastMode.Relay)
+        assertEquals(CastMode.Relay, controller.state.value.mode)
+    }
+
+    /** 中转投屏：先向本机代理换出电视可拉的地址，实际推给电视的是代理地址。 */
+    @Test
+    fun relayCastPushesProxyUrlToTv() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertEquals(listOf("https://a/1.m3u8"), relay.requestedUrls)
+        val pushed = ScriptedRelayProxy.PROXY_BASE + "1"
+        assertEquals(pushed, api.castCalls.single().second)
+        assertEquals(CastMode.Relay, state.active?.mode)
+        assertEquals(pushed, state.active?.url)
+        assertEquals("https://a/1.m3u8", state.active?.sourceUrl)
+        assertFalse(state.needsRecast)
+        assertTrue(state.castConnected)
+    }
+
+    /** 直投不启动中转代理，推给电视的仍是播放源原地址。 */
+    @Test
+    fun directCastDoesNotStartRelayProxy() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertTrue(relay.requestedUrls.isEmpty())
+        assertEquals(CastMode.Direct, state.active?.mode)
+        assertEquals("https://a/1.m3u8", state.active?.url)
+        assertEquals(0, relay.stopCalls)
+    }
+
+    /** 中转代理无法启动：面板给出明确原因，不调用 DLNA，也不假装投出。 */
+    @Test
+    fun relayProxyUnavailableKeepsPanelWithHint() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy(available = false)
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertTrue(state.relayUnavailable)
+        assertTrue(state.sheetVisible)
+        assertNull(state.active)
+        assertFalse(state.castFailed)
+        assertTrue(api.castCalls.isEmpty())
+        assertEquals(0, relay.stopCalls)
+    }
+
+    /** 中转地址被电视拒绝：面板提示失败，并停掉代理与前台服务，不留后台。 */
+    @Test
+    fun rejectedRelayCastStopsProxy() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv), acceptCast = false)
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertTrue(state.castFailed)
+        assertTrue(state.sheetVisible)
+        assertNull(state.active)
+        assertEquals(1, relay.stopCalls)
+    }
+
+    /** 中转投屏中停止：清空投出状态并停掉代理与前台服务。 */
+    @Test
+    fun stoppingRelayCastStopsProxy() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        controller.state.first { !it.casting }
+
+        controller.stop()
+
+        assertNull(controller.state.value.active)
+        assertEquals(1, relay.stopCalls)
+        assertTrue(api.stopCalls >= 1)
+    }
+
+    /** 中转投屏中切换线路后重新投屏：代理拿新线路地址，电视拿到新的代理地址。 */
+    @Test
+    fun recastingInRelayModeUsesNewLineSourceUrl() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        controller.state.first { !it.casting }
+
+        controller.onMediaChanged("https://b/1.m3u8", "第01集 · 线路2")
+        assertTrue(controller.state.value.needsRecast)
+
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertEquals(listOf("https://a/1.m3u8", "https://b/1.m3u8"), relay.requestedUrls)
+        assertEquals(ScriptedRelayProxy.PROXY_BASE + "2", api.castCalls.last().second)
+        assertEquals("https://b/1.m3u8", state.active?.sourceUrl)
+        assertFalse(state.needsRecast)
+    }
+
+    /** 中转投屏改为直投成功：停掉中转代理与前台服务，避免后台常驻。 */
+    @Test
+    fun switchingFromRelayToDirectStopsProxy() = runTest {
+        val api = ScriptedDlnaCastApi(devices = listOf(tv))
+        val relay = ScriptedRelayProxy()
+        val controller = controller(api, relay)
+        controller.onMediaChanged("https://a/1.m3u8", "第01集 · 线路1")
+        controller.selectMode(CastMode.Relay)
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        controller.state.first { !it.casting }
+
+        controller.selectMode(CastMode.Direct)
+        controller.open()
+        controller.discoveredState()
+        controller.castTo(tv)
+        val state = controller.state.first { !it.casting }
+
+        assertEquals(CastMode.Direct, state.active?.mode)
+        assertEquals("https://a/1.m3u8", state.active?.url)
+        assertEquals("https://a/1.m3u8", api.castCalls.last().second)
+        assertEquals(1, relay.stopCalls)
     }
 }

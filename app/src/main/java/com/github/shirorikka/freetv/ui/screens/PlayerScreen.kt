@@ -1,9 +1,13 @@
 package com.github.shirorikka.freetv.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -42,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -49,6 +55,7 @@ import com.github.shirorikka.freetv.R
 import com.github.shirorikka.freetv.data.cast.CastDevice
 import com.github.shirorikka.freetv.ui.cast.ActiveCast
 import com.github.shirorikka.freetv.ui.cast.CastController
+import com.github.shirorikka.freetv.ui.cast.CastMode
 import com.github.shirorikka.freetv.ui.cast.CastUiState
 import com.github.shirorikka.freetv.ui.player.PlayerController
 import com.github.shirorikka.freetv.ui.player.PlayerUiState
@@ -73,6 +80,10 @@ fun PlayerScreen(
     val state by controller.state.collectAsState()
     val cast by castController.state.collectAsState()
     val context = LocalContext.current
+    // 中转投屏的前台服务通知在 Android 13+ 需要通知权限；拒绝只影响通知可见性
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 拒绝通知权限不影响中转投屏本身 */ }
     val player = remember { ExoPlayer.Builder(context).build() }
 
     // 播放器只在组合存续期间存在：离开页面解绑并释放，避免后台占用解码器
@@ -172,6 +183,17 @@ fun PlayerScreen(
                 if (cast.sheetVisible) {
                     CastPanel(
                         cast = cast,
+                        onModeSelect = { mode ->
+                            if (mode == CastMode.Relay &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            castController.selectMode(mode)
+                        },
                         onSelect = castController::castTo,
                         onRediscover = castController::open,
                         onClose = castController::close,
@@ -240,12 +262,14 @@ private fun PlayerHeader(
 }
 
 /**
- * 投屏面板（直投）：发现中 / 未发现设备 / 设备列表三种状态。
- * 未发现设备时给明确提示与重试入口，而不是一个空白列表。
+ * 投屏面板：投屏方式（直投 / 中转投屏）、发现中 / 未发现设备 / 设备列表。
+ * 未发现设备时给明确提示与重试入口，而不是一个空白列表；中转模式明示
+ * "手机须留在局域网且保持前台"。
  */
 @Composable
 private fun CastPanel(
     cast: CastUiState,
+    onModeSelect: (CastMode) -> Unit,
     onSelect: (CastDevice) -> Unit,
     onRediscover: () -> Unit,
     onClose: () -> Unit,
@@ -264,6 +288,33 @@ private fun CastPanel(
             )
             Button(onClick = onClose) { Text(stringResource(R.string.cast_close)) }
         }
+
+        Text(
+            text = stringResource(R.string.cast_mode_title),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CastMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = cast.mode == mode,
+                    onClick = { onModeSelect(mode) },
+                    enabled = !cast.casting,
+                    label = { Text(stringResource(mode.labelRes())) },
+                )
+            }
+        }
+        Text(
+            text = stringResource(
+                if (cast.mode == CastMode.Relay) {
+                    R.string.cast_relay_note
+                } else {
+                    R.string.cast_direct_note
+                },
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         when {
             cast.discovering -> {
@@ -305,24 +356,29 @@ private fun CastPanel(
             }
         }
 
-        if (cast.castFailed) {
-            Text(
+        when {
+            cast.relayUnavailable -> Text(
+                text = stringResource(R.string.cast_relay_unavailable_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+
+            cast.castFailed -> Text(
                 text = stringResource(R.string.cast_failed_hint),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
             )
         }
 
-        Text(
-            text = stringResource(R.string.cast_direct_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
         if (cast.castConnected) {
             Button(onClick = onStop) { Text(stringResource(R.string.cast_stop)) }
         }
     }
+}
+
+private fun CastMode.labelRes(): Int = when (this) {
+    CastMode.Direct -> R.string.cast_mode_direct
+    CastMode.Relay -> R.string.cast_mode_relay
 }
 
 @Composable
@@ -373,10 +429,24 @@ private fun CastStatusBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = stringResource(R.string.cast_status, active.device.name),
+            text = stringResource(
+                if (active.mode == CastMode.Relay) {
+                    R.string.cast_relay_status
+                } else {
+                    R.string.cast_status
+                },
+                active.device.name,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
+        if (active.mode == CastMode.Relay) {
+            Text(
+                text = stringResource(R.string.cast_relay_active_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (needsRecast) {
             Text(
                 text = stringResource(R.string.cast_stale_hint),

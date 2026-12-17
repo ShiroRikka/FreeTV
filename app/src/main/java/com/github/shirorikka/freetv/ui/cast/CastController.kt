@@ -2,26 +2,30 @@ package com.github.shirorikka.freetv.ui.cast
 
 import com.github.shirorikka.freetv.data.cast.CastDevice
 import com.github.shirorikka.freetv.data.cast.DlnaCastApi
+import com.github.shirorikka.freetv.data.cast.RelayProxy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 
 /**
- * 投屏状态持有者：持有 [CastUiState]，把"打开面板 / 选择设备 / 停止投屏"
- * 翻译成 [CastLogic] 的状态变化并调用 [DlnaCastApi]。
+ * 投屏状态持有者：持有 [CastUiState]，把"打开面板 / 选择设备 / 切换模式 /
+ * 停止投屏"翻译成 [CastLogic] 的状态变化并调用 [DlnaCastApi] 与 [RelayProxy]。
  *
  * 播放页通过 [onMediaChanged] 把当前线路的地址喂进来；本类不读播放器状态，
  * 与 [com.github.shirorikka.freetv.ui.player.PlayerController] 各管一件事。
  */
 class CastController(
     private val castApi: DlnaCastApi,
+    private val relayProxy: RelayProxy,
     // 投屏请求不该随离开播放页而中断，因此与控制器同生命周期；测试可注入
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val discoveryTimeoutMillis: Long = DISCOVERY_TIMEOUT_MILLIS,
@@ -66,30 +70,95 @@ class CastController(
         _state.update { CastLogic.close(it) }
     }
 
-    /** 选择一台设备投出当前集的地址。 */
+    /** 用户切换投屏方式：直投或中转投屏，只影响下一次投屏。 */
+    fun selectMode(mode: CastMode) {
+        _state.update { CastLogic.selectMode(it, mode) }
+    }
+
+    /** 选择一台设备投出当前集的地址；按当前选择的投屏方式走直投或中转。 */
     fun castTo(device: CastDevice) {
         val url = _state.value.mediaUrl ?: return
         val title = _state.value.title
+        val mode = _state.value.mode
         castJob?.cancel()
         _state.update { CastLogic.castStarted(it, device) }
         castJob = scope.launch {
-            val accepted = try {
-                castApi.cast(device, url, title)
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Exception) {
-                false // 网络异常按"设备没接受"处理，不崩到 UI
-            }
-            _state.update { state ->
-                if (accepted) CastLogic.castSucceeded(state, device, url) else CastLogic.castFailed(state)
+            when (mode) {
+                CastMode.Direct -> castDirect(device, url, title)
+                CastMode.Relay -> castRelay(device, url, title)
             }
         }
     }
 
-    /** 停止投屏：清空设备与地址，并通知电视停止。 */
+    /** 直投：把播放源原地址交给电视自己拉流。 */
+    private suspend fun castDirect(device: CastDevice, url: String, title: String?) {
+        coroutineContext.ensureActive()
+        val accepted = try {
+            castApi.cast(device, url, title)
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Exception) {
+            false // 网络异常按"设备没接受"处理，不崩到 UI
+        }
+        // 投屏请求可能已被新的 castTo/stop 取消：别再覆盖更新的状态
+        coroutineContext.ensureActive()
+        if (!accepted) {
+            _state.update { CastLogic.castFailed(it) }
+            return
+        }
+        // 已投出的若是中转投屏，直投成功后停掉本机代理与前台服务，避免后台常驻
+        if (_state.value.active?.mode == CastMode.Relay) relayProxy.stop()
+        _state.update { CastLogic.castSucceeded(it, device, url) }
+    }
+
+    /**
+     * 中转投屏：先让本机代理换出局域网可拉地址，再把代理地址推给电视。
+     * 搜索与详情不走这里，仅播放流经过代理。
+     */
+    private suspend fun castRelay(device: CastDevice, url: String, title: String?) {
+        coroutineContext.ensureActive()
+        val proxiedUrl = try {
+            relayProxy.proxyUrlFor(url)
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Exception) {
+            null
+        }
+        coroutineContext.ensureActive()
+        if (proxiedUrl == null) {
+            _state.update { CastLogic.relayUnavailable(it) }
+            return
+        }
+        val accepted = try {
+            castApi.cast(device, proxiedUrl, title)
+        } catch (cause: CancellationException) {
+            throw cause
+        } catch (cause: Exception) {
+            false
+        }
+        coroutineContext.ensureActive()
+        if (accepted) {
+            _state.update {
+                CastLogic.castSucceeded(
+                    state = it,
+                    device = device,
+                    url = proxiedUrl,
+                    mode = CastMode.Relay,
+                    sourceUrl = url,
+                )
+            }
+        } else {
+            // 没有仍在进行的旧中转投屏时停掉代理与前台服务，不留后台
+            if (_state.value.active?.mode != CastMode.Relay) relayProxy.stop()
+            _state.update { CastLogic.castFailed(it) }
+        }
+    }
+
+    /** 停止投屏：清空设备与地址，停掉中转代理，并通知电视停止。 */
     fun stop() {
         castJob?.cancel()
         _state.update { CastLogic.stop(it) }
+        relayProxy.stop()
         scope.launch {
             try {
                 castApi.stop()
