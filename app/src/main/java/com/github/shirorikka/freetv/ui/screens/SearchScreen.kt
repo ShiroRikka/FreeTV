@@ -29,6 +29,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,7 +63,11 @@ import com.github.shirorikka.freetv.ui.search.SearchUiState
 /**
  * 聚合搜索页：输入关键词后对全部播放源并发搜索，结果按「规整片名 + 年份」
  * 跨源聚合为海报卡片网格（同片多源合并为一张卡片，展示封面、“N 个源”角标、
- * 片名、年份/备注与最大集数）；可按播放源过滤，过滤到某源时只展示包含该源
+ * 片名、年份/备注与最大集数）；卡片按相关性评分（完全匹配 / 前缀 / 包含 /
+ * 编辑距离相似度 + 年份远近加分）排序，并按“精确匹配”开关过滤（issue #23：
+ * 默认开启，只保留规整标题包含规整查询的条目；关闭后展示全部聚合条目；
+ * 开关状态经 UserDataStore 持久化，搜索框下方提供明显的开关入口）。
+ * 可按播放源过滤，过滤到某源时只展示包含该源
  * 结果的卡片并按该源条目进入详情；未过滤时默认用集数最多的源（并列取配置
  * 顺序靠前者）。搜索中显示进度（已返回 N/M 源）；单个源失败只标记该源，
  * 在状态区汇总为“失败 N”，展开后列出失败源名称、原因类别与单源重试入口；
@@ -113,6 +120,11 @@ fun SearchScreen(
             Text(stringResource(R.string.search_action))
         }
 
+        ExactMatchToggle(
+            enabled = state.exactMatchEnabled,
+            onEnabledChange = controller::setExactMatchEnabled,
+        )
+
         SearchBody(
             state = state,
             failuresExpanded = failuresExpanded,
@@ -120,6 +132,47 @@ fun SearchScreen(
             onRetrySource = controller::retrySource,
             onSelectSource = controller::setSourceFilter,
             onOpenMovie = onOpenMovie,
+        )
+    }
+}
+
+/**
+ * “精确匹配”开关行（issue #23）：标题 + 当前状态说明 + Switch，位于搜索按钮下方，
+ * 尚未搜索时也可预先切换偏好。开启时只展示片名包含关键词的结果，关闭后展示全部并按相关性排序。
+ */
+@Composable
+private fun ExactMatchToggle(
+    enabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+) {
+    val label = stringResource(R.string.search_exact_match)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = stringResource(
+                    if (enabled) R.string.search_exact_match_on_hint
+                    else R.string.search_exact_match_off_hint,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = onEnabledChange,
+            modifier = Modifier.semantics { contentDescription = label },
         )
     }
 }
@@ -187,7 +240,8 @@ private fun ColumnScope.SearchBody(
 
                 // 部分源失败：失败汇总与源过滤条作为网格头部随内容滚动，成功源结果聚合为卡片网格
                 else -> {
-                    val cards = state.aggregatedMovies
+                    // 相关性排序后的卡片；开启精确匹配时只保留规整标题包含规整查询的条目
+                    val cards = state.visibleMovies
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 104.dp),
                         modifier = Modifier
@@ -216,9 +270,15 @@ private fun ColumnScope.SearchBody(
                             )
                         }
                         if (cards.isEmpty()) {
-                            // 过滤到了无结果的源：给出明确提示而非空白
+                            // 过滤到了无结果的源，或精确匹配过滤掉了全部聚合条目：给出明确提示而非空白
                             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                                EmptySearchHint(R.string.search_no_results)
+                                EmptySearchHint(
+                                    if (state.exactMatchEnabled && state.aggregatedMovies.isNotEmpty()) {
+                                        R.string.search_no_exact_match
+                                    } else {
+                                        R.string.search_no_results
+                                    },
+                                )
                             }
                         } else {
                             items(cards, key = { it.key }) { card ->
