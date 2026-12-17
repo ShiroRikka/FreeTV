@@ -33,14 +33,14 @@ import com.github.shirorikka.freetv.ui.screens.SearchScreen
  * 加载失败且无缓存时，在任意页面顶部显示错误引导与重试入口。
  */
 @Composable
-fun FreeTvNavHost(controller: ConfigController, searchController: SearchController) {
+fun FreeTvNavHost(configController: ConfigController, searchController: SearchController) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
-    val configState by controller.state.collectAsState()
+    val configState by configController.state.collectAsState()
 
-    LaunchedEffect(controller) {
-        controller.start()
+    LaunchedEffect(configController) {
+        configController.start()
     }
 
     Scaffold(
@@ -77,7 +77,7 @@ fun FreeTvNavHost(controller: ConfigController, searchController: SearchControll
                 currentDestination?.route != TopLevelDestination.Config.route
             ) {
                 Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-                    ConfigErrorGuidance(onRetry = controller::refresh)
+                    ConfigErrorGuidance(onRetry = configController::refresh)
                 }
             }
             NavHost(
@@ -88,7 +88,7 @@ fun FreeTvNavHost(controller: ConfigController, searchController: SearchControll
                 composable(TopLevelDestination.Search.route) { SearchScreen(searchController) }
                 composable(TopLevelDestination.Detail.route) { DetailScreen() }
                 composable(TopLevelDestination.Player.route) { PlayerScreen() }
-                composable(TopLevelDestination.Config.route) { ConfigScreen(controller) }
+                composable(TopLevelDestination.Config.route) { ConfigScreen(configController) }
             }
         }
     }

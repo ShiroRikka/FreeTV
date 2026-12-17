@@ -3,6 +3,8 @@ package com.github.shirorikka.freetv.data.search
 import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.source.ScriptedSourceApi
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,17 +31,17 @@ class SearchRepositoryTest {
     fun queriesAllSourcesConcurrentlyAndAggregatesResultsGroupedBySource() = runTest {
         val api = ScriptedSourceApi(
             responses = mapOf(
-                "${sourceA.api}?wd=黑客帝国" to searchResponse("黑客帝国"),
-                "${sourceB.api}?wd=黑客帝国" to searchResponse("黑客帝国2", "黑客帝国3"),
+                "${sourceA.api}?wd=matrix" to searchResponse("matrix"),
+                "${sourceB.api}?wd=matrix" to searchResponse("matrix2", "matrix3"),
             ),
             delaysMillis = mapOf(
-                "${sourceA.api}?wd=黑客帝国" to 30,
-                "${sourceB.api}?wd=黑客帝国" to 30,
+                "${sourceA.api}?wd=matrix" to 30,
+                "${sourceB.api}?wd=matrix" to 30,
             ),
         )
         val repository = SearchRepository(api)
 
-        val snapshots = repository.search(listOf(sourceA, sourceB), "黑客帝国").toList()
+        val snapshots = repository.search(listOf(sourceA, sourceB), "matrix").toList()
         val final = snapshots.last()
 
         assertEquals(2, final.total)
@@ -47,8 +49,8 @@ class SearchRepositoryTest {
         assertTrue(final.finished)
 
         val byName = final.groups.associateBy { it.source.name }
-        assertEquals(listOf("黑客帝国"), byName.getValue("源A").movies.map { it.title })
-        assertEquals(listOf("黑客帝国2", "黑客帝国3"), byName.getValue("源B").movies.map { it.title })
+        assertEquals(listOf("matrix"), byName.getValue("源A").movies.map { it.title })
+        assertEquals(listOf("matrix2", "matrix3"), byName.getValue("源B").movies.map { it.title })
 
         // 中间快照体现进度感：某源先返回时 completed < total
         assertTrue(snapshots.any { !it.finished && it.completed < it.total })
@@ -73,6 +75,35 @@ class SearchRepositoryTest {
         val progress = snapshots.map { it.completed }
         assertEquals(progress.sorted(), progress) // 进度单调不减
         assertTrue(snapshots.last().finished)
+    }
+
+    @Test
+    fun intermediateSnapshotsArriveWhileSlowSourceIsStillInFlight() = runTest {
+        val api = ScriptedSourceApi(
+            responses = mapOf(
+                "${sourceA.api}?wd=x" to searchResponse("快源影片"),
+                "${sourceB.api}?wd=x" to searchResponse("慢源影片"),
+            ),
+            delaysMillis = mapOf("${sourceB.api}?wd=x" to 30_000L),
+        )
+        val repository = SearchRepository(api, timeoutMillis = 8_000L)
+
+        // 快源已返回、慢源仍在途（8s 超时未到期）时，收集器必须已经看到
+        // completed=1 的中间快照 —— 进度感要求快照在搜索期间实时发射，
+        // 而不是等全部源结束后一次性补发
+        var intermediateAtMillis: Long? = null
+        val collector = launch {
+            repository.search(listOf(sourceA, sourceB), "x").collect { snapshot ->
+                if (!snapshot.finished && snapshot.completed == 1) {
+                    intermediateAtMillis = testScheduler.currentTime
+                }
+            }
+        }
+        runCurrent()
+
+        assertEquals(0L, intermediateAtMillis) // 快源返回瞬间（虚拟时间 0）就已发射
+
+        collector.cancel()
     }
 
     @Test
@@ -158,6 +189,20 @@ class SearchRepositoryTest {
             listOf(SearchMovie("缺封面影片", null), SearchMovie("完整影片", "https://pic.example/x.jpg")),
             group.movies,
         )
+    }
+
+    @Test
+    fun keywordIsUrlEncodedSoSpecialCharactersDoNotCorruptTheQuery() = runTest {
+        // URLEncoder.encode("a&b#c", "UTF-8") == "a%26b%23c"（独立推导的预期值）：
+        // & 不能注入额外参数，# 不能截断 URL
+        val api = ScriptedSourceApi(
+            responses = mapOf("${sourceA.api}?wd=a%26b%23c" to searchResponse("影片")),
+        )
+        val repository = SearchRepository(api)
+
+        repository.search(listOf(sourceA), "a&b#c").toList()
+
+        assertEquals(listOf("${sourceA.api}?wd=a%26b%23c"), api.fetchedUrls)
     }
 
     @Test

@@ -15,12 +15,11 @@ import kotlinx.coroutines.launch
 
 /** 搜索页 UI 状态。 */
 data class SearchUiState(
-    val keyword: String = "",
     val searching: Boolean = false,
     /** 最近一次搜索的聚合快照；null 表示尚未搜索过。 */
     val aggregate: SearchAggregate? = null,
-    /** 按播放源过滤：选中的源名；null 表示全部源。 */
-    val sourceFilter: String? = null,
+    /** 按播放源过滤：选中的播放源；null 表示全部源。 */
+    val sourceFilter: PlaySource? = null,
 )
 
 /**
@@ -45,7 +44,7 @@ class SearchController(
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return
         searchJob?.cancel()
-        _state.update { it.copy(keyword = trimmed, searching = true, sourceFilter = null) }
+        _state.update { it.copy(searching = true, sourceFilter = null) }
         searchJob = scope.launch {
             val aggregate = repository.search(sourcesProvider(), trimmed)
             // collect 到最后一个快照；中间快照用于进度展示
@@ -57,11 +56,11 @@ class SearchController(
     }
 
     /** 按播放源过滤结果；传 null 恢复全部源。源不在当前结果中时自动恢复全部。 */
-    fun setSourceFilter(sourceName: String?) {
+    fun setSourceFilter(source: PlaySource?) {
         _state.update { state ->
-            val valid = sourceName != null &&
-                state.aggregate?.groups?.any { it.source.name == sourceName } == true
-            state.copy(sourceFilter = if (valid) sourceName else null)
+            val valid = source != null &&
+                state.aggregate?.groups?.any { it.source == source } == true
+            state.copy(sourceFilter = if (valid) source else null)
         }
     }
 }

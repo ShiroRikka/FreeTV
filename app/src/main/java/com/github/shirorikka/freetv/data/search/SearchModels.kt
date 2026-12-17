@@ -13,7 +13,13 @@ data class SourceSearchResult(
     val source: PlaySource,
     val movies: List<SearchMovie>,
     val failed: Boolean,
-)
+) {
+    companion object {
+        /** 该源超时/失败/脏数据：无影片且标记失败。 */
+        fun failed(source: PlaySource) =
+            SourceSearchResult(source = source, movies = emptyList(), failed = true)
+    }
+}
 
 /**
  * 一次搜索的聚合快照（见 GLOSSARY.md「搜索结果」）：
@@ -22,11 +28,12 @@ data class SourceSearchResult(
  * @param groups 已返回（成功或失败）的播放源结果，按返回先后排列。
  * @param completed 已返回的源数量。
  * @param total 本次查询的源总数。
- * @param finished [completed] 是否已等于 [total]。
  */
 data class SearchAggregate(
     val groups: List<SourceSearchResult>,
     val completed: Int,
     val total: Int,
-    val finished: Boolean,
-)
+) {
+    /** 全部源已返回（成功或失败）。 */
+    val finished: Boolean get() = completed >= total
+}

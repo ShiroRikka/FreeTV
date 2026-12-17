@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.URLEncoder
 
 /**
  * 聚合搜索（见 GLOSSARY.md「搜索结果」）：对全部播放源的 CMS 搜索接口
@@ -37,55 +38,67 @@ class SearchRepository(
     fun search(sources: List<PlaySource>, keyword: String): Flow<SearchAggregate> = flow {
         val trimmed = keyword.trim()
         if (sources.isEmpty() || trimmed.isEmpty()) {
-            emit(SearchAggregate(groups = emptyList(), completed = 0, total = sources.size, finished = true))
+            // 未发起任何查询：所有源视为"已返回"（空结果），快照立即完成
+            emit(
+                SearchAggregate(
+                    groups = emptyList(),
+                    completed = sources.size,
+                    total = sources.size,
+                ),
+            )
             return@flow
         }
 
-        emit(SearchAggregate(groups = emptyList(), completed = 0, total = sources.size, finished = false))
+        emit(SearchAggregate(groups = emptyList(), completed = 0, total = sources.size))
 
         val results = Channel<SourceSearchResult>(Channel.UNLIMITED)
         coroutineScope {
             sources.forEach { source ->
                 launch { results.send(querySource(source, trimmed)) }
             }
-        }
-        // coroutineScope 已等待全部子协程完成，Channel 不会再有新元素
-        results.close()
-
-        var groups = emptyList<SourceSearchResult>()
-        repeat(sources.size) {
-            val result = results.receive()
-            groups = groups + result
-            emit(
-                SearchAggregate(
-                    groups = groups,
-                    completed = groups.size,
-                    total = sources.size,
-                    finished = groups.size == sources.size,
-                ),
-            )
+            // 在并发作用域内边收边发：每个源返回立即发射快照，
+            // 进度（N/M）在搜索期间实时更新，而非等全部源结束后补发
+            var groups = emptyList<SourceSearchResult>()
+            repeat(sources.size) {
+                val result = results.receive()
+                groups = groups + result
+                emit(
+                    SearchAggregate(
+                        groups = groups,
+                        completed = groups.size,
+                        total = sources.size,
+                    ),
+                )
+            }
+            results.close()
         }
     }
 
-    private suspend fun querySource(source: PlaySource, keyword: String): SourceSearchResult =
-        try {
+    private suspend fun querySource(source: PlaySource, keyword: String): SourceSearchResult {
+        return try {
             val raw = withTimeout(timeoutMillis) {
                 sourceApi.fetch(searchUrl(source.api, keyword))
             }
             SourceSearchResult(source = source, movies = parseMovies(raw), failed = false)
         } catch (cause: TimeoutCancellationException) {
             // 单源超时 = 该源失败，不向上传播
-            SourceSearchResult(source = source, movies = emptyList(), failed = true)
+            SourceSearchResult.failed(source)
         } catch (cause: CancellationException) {
             throw cause // 协程取消不是"源失败"，向上传播
         } catch (cause: Exception) {
-            // 超时、网络失败、脏 JSON 都只标记该源失败，不阻塞其余源
-            SourceSearchResult(source = source, movies = emptyList(), failed = true)
+            // 网络失败、脏 JSON 都只标记该源失败，不阻塞其余源
+            SourceSearchResult.failed(source)
         }
+    }
 
+    /**
+     * CMS 搜索接口地址：`api?wd=关键词`（api 已带查询串时用 `&` 衔接）。
+     * 关键词经 URL 编码，`#`、`&`、`+`、`%` 等字符不会破坏请求。
+     */
     private fun searchUrl(api: String, keyword: String): String {
         val separator = if (api.contains('?')) '&' else '?'
-        return "$api${separator}wd=$keyword"
+        val encoded = URLEncoder.encode(keyword, "UTF-8")
+        return "$api${separator}wd=$encoded"
     }
 
     /**
@@ -116,7 +129,8 @@ class SearchRepository(
             ?.content
 
     private companion object {
-        val json = Json { ignoreUnknownKeys = true }
+        // DOM 式手动遍历 JsonElement，天然忽略未知键，无需额外配置
+        val json = Json
 
         /** 坏源快速超时：单源搜索最长等待时间。 */
         const val DEFAULT_TIMEOUT_MILLIS = 8_000L

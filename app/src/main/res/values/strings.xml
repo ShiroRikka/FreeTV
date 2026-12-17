@@ -29,6 +29,7 @@
     <string name="search_filter_all">全部</string>
     <string name="search_group_count">%1$d 条</string>
     <string name="search_no_results">未找到相关影片</string>
+    <string name="search_group_failed">该源查询失败</string>
     <string name="search_no_sources">没有可用播放源，请先在配置页加载播放源配置</string>
     <string name="search_all_failed">全部播放源查询失败，请稍后重试或检查网络</string>
 </resources>

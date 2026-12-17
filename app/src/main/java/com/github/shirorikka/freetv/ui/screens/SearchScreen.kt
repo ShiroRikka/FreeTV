@@ -1,5 +1,6 @@
 package com.github.shirorikka.freetv.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -29,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.github.shirorikka.freetv.R
+import com.github.shirorikka.freetv.data.config.PlaySource
 import com.github.shirorikka.freetv.data.search.SourceSearchResult
 import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.search.SearchUiState
@@ -82,7 +85,7 @@ fun SearchScreen(controller: SearchController) {
 @Composable
 private fun ColumnScope.SearchBody(
     state: SearchUiState,
-    onSelectSource: (String?) -> Unit,
+    onSelectSource: (PlaySource?) -> Unit,
 ) {
     val aggregate = state.aggregate
     when {
@@ -115,11 +118,20 @@ private fun ColumnScope.SearchBody(
             )
             val visible = aggregate.groups
                 .filter { !it.failed && it.movies.isNotEmpty() }
-                .filter { state.sourceFilter == null || it.source.name == state.sourceFilter }
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                items(visible, key = { it.source.name }) { group ->
-                    SourceResultGroup(group)
-                    HorizontalDivider()
+                .filter { state.sourceFilter == null || it.source == state.sourceFilter }
+            if (visible.isEmpty()) {
+                // 过滤到了无结果/失败的源：给出明确提示而非空白
+                val group = aggregate.groups.firstOrNull { it.source == state.sourceFilter }
+                EmptySearchHint(
+                    if (group?.failed == true) R.string.search_group_failed
+                    else R.string.search_no_results,
+                )
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(visible) { group ->
+                        SourceResultGroup(group)
+                        HorizontalDivider()
+                    }
                 }
             }
         }
@@ -129,10 +141,16 @@ private fun ColumnScope.SearchBody(
 @Composable
 private fun SourceFilterRow(
     groups: List<SourceSearchResult>,
-    selected: String?,
-    onSelect: (String?) -> Unit,
+    selected: PlaySource?,
+    onSelect: (PlaySource?) -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // 播放源配置常见几十项，过滤条横向滚动避免挤压/溢出
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         FilterChip(
             selected = selected == null,
             onClick = { onSelect(null) },
@@ -140,8 +158,8 @@ private fun SourceFilterRow(
         )
         groups.forEach { group ->
             FilterChip(
-                selected = selected == group.source.name,
-                onClick = { onSelect(group.source.name) },
+                selected = selected == group.source,
+                onClick = { onSelect(group.source) },
                 label = { Text(group.source.name) },
             )
         }
