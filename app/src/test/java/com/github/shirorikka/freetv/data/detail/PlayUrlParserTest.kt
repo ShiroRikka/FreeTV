@@ -197,6 +197,141 @@ class PlayUrlParserTest {
         assertNull(lines[1].episodeAt(-1)) // 负索引
     }
 
+    @Test
+    fun bareUrlsUnderPlayFromLineNamesAreAutoNumbered() {
+        // 部分采集站（实测 ukuapi88 的「爱情盲选：荷兰篇」）vod_play_url 整段是裸 URL，
+        // 没有 `集名$` 前缀；线路名仍来自 vod_play_from。裸 URL 分集自动编号，不能丢弃。
+        val lines = parse(
+            playFrom = "线路1${'$'}${'$'}${'$'}线路2",
+            playUrl = "https://a.example/share/1#https://a.example/share/2${'$'}${'$'}${'$'}" +
+                "https://b.example/play/3#https://b.example/play/4",
+        )
+
+        assertEquals(listOf("线路1", "线路2"), lines.map { it.name })
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://a.example/share/1"),
+                Episode("第2集", "https://a.example/share/2"),
+            ),
+            lines[0].episodes,
+        )
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://b.example/play/3"),
+                Episode("第2集", "https://b.example/play/4"),
+            ),
+            lines[1].episodes,
+        )
+    }
+
+    @Test
+    fun singleLineOfBareUrlsWithoutLineNamesIsOneLine() {
+        val lines = parse(playUrl = "https://a.example/play/1#https://a.example/play/2")
+
+        assertEquals(1, lines.size)
+        assertEquals("正片", lines.single().name)
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://a.example/play/1"),
+                Episode("第2集", "https://a.example/play/2"),
+            ),
+            lines.single().episodes,
+        )
+    }
+
+    @Test
+    fun nonExtensionUrlsArePlayableAndKeptRegardlessOfExtension() {
+        // 非 m3u8/mp4 地址很常见（/play/<id> HTML 播放页、/share/<id>）；
+        // 不能按扩展名或是否含 .m3u8 判定不可播。
+        val named = parse(
+            playFrom = "jinyingyun",
+            playUrl = "全集完结${'$'}https://hd.example/play/bW6jL74a#第02集${'$'}https://hd.example/share/x",
+        )
+        assertEquals(
+            listOf(
+                Episode("全集完结", "https://hd.example/play/bW6jL74a"),
+                Episode("第02集", "https://hd.example/share/x"),
+            ),
+            named.single().episodes,
+        )
+
+        val bare = parse(playFrom = "", playUrl = "https://hd.example/play/1#https://hd.example/share/2")
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://hd.example/play/1"),
+                Episode("第2集", "https://hd.example/share/2"),
+            ),
+            bare.single().episodes,
+        )
+    }
+
+    @Test
+    fun embeddedLineNamesAcceptBareUrlEpisodes() {
+        val lines = parse(
+            playUrl = "线路1${'$'}https://a.example/play/1#https://a.example/play/2###" +
+                "线路2${'$'}https://b.example/play/1",
+        )
+
+        assertEquals(listOf("线路1", "线路2"), lines.map { it.name })
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://a.example/play/1"),
+                Episode("第2集", "https://a.example/play/2"),
+            ),
+            lines[0].episodes,
+        )
+        assertEquals(listOf(Episode("第1集", "https://b.example/play/1")), lines[1].episodes)
+    }
+
+    @Test
+    fun mixedNamedAndBareEpisodesInOneLineKeepOrderAndNumberByPosition() {
+        val lines = parse(
+            playFrom = "线路1",
+            playUrl = "第01集${'$'}https://a.example/1.m3u8#https://a.example/play/2",
+        )
+
+        assertEquals(
+            listOf(
+                Episode("第01集", "https://a.example/1.m3u8"),
+                Episode("第2集", "https://a.example/play/2"),
+            ),
+            lines.single().episodes,
+        )
+    }
+
+    @Test
+    fun dirtySegmentsAmongBareUrlsAreSkippedAndNumberingStaysContiguous() {
+        val lines = parse(
+            playFrom = "线路1",
+            playUrl = "https://a.example/play/1#坏段#也坏段#https://a.example/play/2##",
+        )
+
+        assertEquals(
+            listOf(
+                Episode("第1集", "https://a.example/play/1"),
+                Episode("第2集", "https://a.example/play/2"),
+            ),
+            lines.single().episodes,
+        )
+    }
+
+    @Test
+    fun bareWordsWithoutSchemeAreNotMistakenForUrls() {
+        // 无 scheme 的元数据词（如 "更新至09集"）不是播放地址
+        assertEquals(emptyList<PlayLine>(), parse(playFrom = "线路1", playUrl = "更新至09集#全集完结"))
+        assertEquals(emptyList<PlayLine>(), parse(playUrl = "更新至09集"))
+        assertEquals(emptyList<PlayLine>(), parse(playFrom = "线路1", playUrl = "第01集"))
+    }
+
+    @Test
+    fun singleBareUrlContainingDollarInQueryIsNotSplitAsNameAndAddress() {
+        val lines = parse(playUrl = "https://a.example/1.m3u8?token=a${'$'}b")
+
+        assertEquals(1, lines.size)
+        assertEquals("正片", lines.single().name)
+        assertEquals("https://a.example/1.m3u8?token=a${'$'}b", lines.single().episodes.single().url)
+    }
+
     /** 票面示例形状（无独立线路名字段）。 */
     private fun parse(playUrl: String): List<PlayLine> =
         parsePlayLines(playFrom = "", playUrl = playUrl)
