@@ -21,6 +21,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.github.shirorikka.freetv.ui.config.ConfigController
+import com.github.shirorikka.freetv.ui.search.SearchController
 import com.github.shirorikka.freetv.ui.screens.ConfigErrorGuidance
 import com.github.shirorikka.freetv.ui.screens.ConfigScreen
 import com.github.shirorikka.freetv.ui.screens.DetailScreen
@@ -32,7 +33,7 @@ import com.github.shirorikka.freetv.ui.screens.SearchScreen
  * 加载失败且无缓存时，在任意页面顶部显示错误引导与重试入口。
  */
 @Composable
-fun FreeTvNavHost(controller: ConfigController) {
+fun FreeTvNavHost(controller: ConfigController, searchController: SearchController) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -84,7 +85,7 @@ fun FreeTvNavHost(controller: ConfigController) {
                 startDestination = TopLevelDestination.Search.route,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                composable(TopLevelDestination.Search.route) { SearchScreen() }
+                composable(TopLevelDestination.Search.route) { SearchScreen(searchController) }
                 composable(TopLevelDestination.Detail.route) { DetailScreen() }
                 composable(TopLevelDestination.Player.route) { PlayerScreen() }
                 composable(TopLevelDestination.Config.route) { ConfigScreen(controller) }

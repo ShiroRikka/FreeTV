@@ -40,9 +40,6 @@ fun PlaceholderScreen(titleRes: Int, hintRes: Int) {
 }
 
 @Composable
-fun SearchScreen() = PlaceholderScreen(R.string.screen_search_title, R.string.screen_placeholder_hint)
-
-@Composable
 fun DetailScreen() = PlaceholderScreen(R.string.screen_detail_title, R.string.screen_placeholder_hint)
 
 @Composable
