@@ -2,6 +2,7 @@ package com.github.shirorikka.freetv.ui.player
 
 import com.github.shirorikka.freetv.data.detail.Episode
 import com.github.shirorikka.freetv.data.detail.PlayLine
+import com.github.shirorikka.freetv.data.user.UserData
 
 /**
  * 播放页 UI 状态（纯数据，可在 JVM 上测）。
@@ -12,6 +13,14 @@ import com.github.shirorikka.freetv.data.detail.PlayLine
  * @param failedLines 已确认播放失败的线路下标集合；全部线路都在其中即"全部失败"。
  * @param showError 当前有未处理的播放失败——UI 显示错误 + 一键"重试并切换线路"。
  * @param allLinesFailed 全部线路都已失败——UI 显示明确失败提示，不再显示"重试并切换线路"。
+ * @param isPlaying 播放器当前是否正在播放（控制层播放/暂停按钮依据）。
+ * @param buffering 播放器是否正在缓冲（控制层显示加载指示）。
+ * @param playbackEnded 播放器是否播放结束（后续自动下一集依据）。
+ * @param durationMs 当前媒体总时长（毫秒）；未知时为 0。
+ * @param positionMs 当前播放位置（毫秒），范围收敛到 0..durationMs。
+ * @param speed 当前播放倍速，只会是 [UserData.PLAYER_SPEED_OPTIONS] 中的值。
+ * @param locked 控制层是否锁定：锁定时只保留解锁与必要返回。
+ * @param controlsVisible 自定义控制层当前是否可见；锁定时固定为 true 以保证解锁入口可见。
  */
 data class PlayerUiState(
     val lines: List<PlayLine> = emptyList(),
@@ -20,6 +29,14 @@ data class PlayerUiState(
     val failedLines: Set<Int> = emptySet(),
     val showError: Boolean = false,
     val allLinesFailed: Boolean = false,
+    val isPlaying: Boolean = false,
+    val buffering: Boolean = false,
+    val playbackEnded: Boolean = false,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val speed: Float = UserData.DEFAULT_PLAYER_SPEED,
+    val locked: Boolean = false,
+    val controlsVisible: Boolean = true,
 ) {
     val currentLine: PlayLine? get() = lineIndex?.let { lines.getOrNull(it) }
 
@@ -48,10 +65,11 @@ data class PlayerUiState(
 }
 
 /**
- * 播放状态机：把"播放失败"与"重试并切换线路"两个用户可见事件翻译成状态变化。
+ * 播放状态机：把"播放失败"与"重试并切换线路"两个用户可见事件翻译成状态变化，
+ * 以及控制层所需的纯状态变换（倍速、锁定、控制层显隐、进度收敛）。
  *
- * 纯函数，无 Android 依赖——播放器（ExoPlayer）只负责把"播放失败"事件
- * 喂给 [markCurrentLineFailed]，并观察状态切换播放源。
+ * 纯函数，无 Android 依赖——播放器（ExoPlayer）只负责提供事件与执行命令，
+ * 状态如何变化统一在这里定义，可在 JVM 上测试。
  */
 object PlayerLogic {
 
@@ -61,7 +79,12 @@ object PlayerLogic {
      */
     fun markCurrentLineFailed(state: PlayerUiState): PlayerUiState {
         val failedLine = state.lineIndex
-            ?: return state.copy(showError = true, allLinesFailed = true)
+            ?: return state.copy(
+                showError = true,
+                allLinesFailed = true,
+                isPlaying = false,
+                buffering = false,
+            )
         val failed = state.failedLines + failedLine
         val noOtherLineLeft = nextLineIndex(
             lineCount = state.lines.size,
@@ -74,6 +97,8 @@ object PlayerLogic {
             failedLines = failed,
             showError = !noOtherLineLeft,
             allLinesFailed = noOtherLineLeft,
+            isPlaying = false,
+            buffering = false,
         )
     }
 
@@ -93,6 +118,8 @@ object PlayerLogic {
             failedLines = failed,
             showError = false,
             allLinesFailed = true,
+            isPlaying = false,
+            buffering = false,
         )
         return state.copy(
             lineIndex = next,
@@ -100,6 +127,11 @@ object PlayerLogic {
             failedLines = failed,
             showError = false,
             allLinesFailed = false,
+            isPlaying = false,
+            buffering = false,
+            playbackEnded = false,
+            durationMs = 0L,
+            positionMs = 0L,
         )
     }
 
@@ -111,6 +143,11 @@ object PlayerLogic {
             episodeIndex = episodeIndex,
             showError = false,
             allLinesFailed = false,
+            isPlaying = false,
+            buffering = false,
+            playbackEnded = false,
+            durationMs = 0L,
+            positionMs = 0L,
         )
     }
 
@@ -122,6 +159,11 @@ object PlayerLogic {
             episodeIndex = episodeIndexIn(line, state.currentEpisode?.name),
             showError = false,
             allLinesFailed = false,
+            isPlaying = false,
+            buffering = false,
+            playbackEnded = false,
+            durationMs = 0L,
+            positionMs = 0L,
         )
     }
 
@@ -144,6 +186,85 @@ object PlayerLogic {
             if (candidate !in valid) return candidate
         }
         return null
+    }
+
+    // ---- 自定义控制层状态变换 ----
+
+    /** 把任意倍速规范为菜单内倍速；非法值回退 1.0。 */
+    fun normalizeSpeed(speed: Float): Float = UserData.normalizePlayerSpeed(speed)
+
+    /**
+     * 倍速菜单展示文案：整数倍速写作 "1X"，其余去掉多余尾零（如 "1.25X"、"0.5X"）。
+     */
+    fun speedLabel(speed: Float): String {
+        val normalized = normalizeSpeed(speed)
+        val text = if (normalized == normalized.toInt().toFloat()) {
+            normalized.toInt().toString()
+        } else {
+            normalized.toString().trimEnd('0').trimEnd('.')
+        }
+        return "${text}X"
+    }
+
+    /**
+     * 播放进度时间文案：不足 1 小时显示 mm:ss，超过 1 小时显示 h:mm:ss；
+     * 负数/未知按 00:00 处理。
+     */
+    fun formatTime(ms: Long): String {
+        val totalSeconds = ms.coerceAtLeast(0L) / 1000L
+        val seconds = totalSeconds % 60L
+        val minutes = (totalSeconds / 60L) % 60L
+        val hours = totalSeconds / 3600L
+        return if (hours > 0L) {
+            String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    /** 更新播放倍速（规范化后写入状态）。 */
+    fun setSpeed(state: PlayerUiState, speed: Float): PlayerUiState =
+        state.copy(speed = normalizeSpeed(speed))
+
+    /** 锁定/解锁控制层；切换后始终显示控制层，保证解锁入口可见。 */
+    fun toggleLocked(state: PlayerUiState): PlayerUiState =
+        state.copy(locked = !state.locked, controlsVisible = true)
+
+    /** 单击画面切换控制层显隐；锁定状态下不隐藏解锁入口。 */
+    fun toggleControls(state: PlayerUiState): PlayerUiState =
+        if (state.locked) state else state.copy(controlsVisible = !state.controlsVisible)
+
+    /** 显示控制层。 */
+    fun showControls(state: PlayerUiState): PlayerUiState =
+        if (state.controlsVisible) state else state.copy(controlsVisible = true)
+
+    /** 自动隐藏控制层；锁定时保持解锁入口可见。 */
+    fun hideControls(state: PlayerUiState): PlayerUiState =
+        if (state.locked) state else state.copy(controlsVisible = false)
+
+    /** 同步播放/暂停状态。 */
+    fun setPlaying(state: PlayerUiState, playing: Boolean): PlayerUiState =
+        state.copy(isPlaying = playing)
+
+    /** 同步缓冲状态。 */
+    fun setBuffering(state: PlayerUiState, buffering: Boolean): PlayerUiState =
+        state.copy(buffering = buffering)
+
+    /**
+     * 更新播放进度：时长负数视为未知（0），位置收敛到 0..时长（时长未知时只保证非负）。
+     */
+    fun withProgress(
+        state: PlayerUiState,
+        positionMs: Long,
+        durationMs: Long = state.durationMs,
+    ): PlayerUiState {
+        val safeDuration = durationMs.coerceAtLeast(0L)
+        val clampedPosition = if (safeDuration > 0L) {
+            positionMs.coerceIn(0L, safeDuration)
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        return state.copy(positionMs = clampedPosition, durationMs = safeDuration)
     }
 
     /** 同名集优先；找不到时退回第 0 集；线路无集时 null。 */

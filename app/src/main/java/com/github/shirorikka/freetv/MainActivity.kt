@@ -27,6 +27,9 @@ import com.github.shirorikka.freetv.ui.settings.SettingsController
 import com.github.shirorikka.freetv.ui.settings.loadAppInfo
 import com.github.shirorikka.freetv.ui.theme.FreeTVTheme
 import com.github.shirorikka.freetv.ui.theme.useDarkColors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class MainActivity : ComponentActivity() {
 
@@ -62,13 +65,23 @@ class MainActivity : ComponentActivity() {
         val relayProxy = LocalRelayProxy.shared(applicationContext)
         this.relayProxy = relayProxy
         val castController = CastController(castApi, relayProxy)
-        val playerController = PlayerController(castController)
 
-        // 用户数据（主题偏好等）与“我的”页设置：主题先读持久化值，读取完成前按跟随系统展示
+        // 用户数据（主题偏好、播放倍速等）全应用共享同一份持久化存储：
+        // 设置页与播放器写的是同一份快照，读-改-写不会互相覆盖。
+        val userDataStore = SharedPrefsUserDataStore(
+            getSharedPreferences("freetv_user", MODE_PRIVATE),
+        )
+        // 播放器倍速读取/写入后的回调（含对 ExoPlayer 的调用）留在主线程；
+        // 与控制器同生命周期，旋转等配置变化不重建（见 AndroidManifest configChanges）
+        val playerController = PlayerController(
+            castController = castController,
+            userDataStore = userDataStore,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        )
+
+        // “我的”页设置：主题先读持久化值，读取完成前按跟随系统展示
         val settingsController = SettingsController(
-            userDataStore = SharedPrefsUserDataStore(
-                getSharedPreferences("freetv_user", MODE_PRIVATE),
-            ),
+            userDataStore = userDataStore,
             cacheCleaner = CoilImageCacheCleaner(applicationContext.imageLoader),
         )
         settingsController.start()

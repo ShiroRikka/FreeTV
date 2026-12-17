@@ -70,6 +70,17 @@
     <string name="player_all_lines_failed_hint">所有线路的播放地址都无法播放，请返回详情页稍后再试或更换影片。</string>
     <string name="player_volume">音量</string>
     <string name="player_brightness">亮度</string>
+    <string name="player_play">播放</string>
+    <string name="player_pause">暂停</string>
+    <string name="player_speed">倍速 %1$s</string>
+    <string name="player_speed_menu">选择倍速</string>
+    <string name="player_rotate_landscape">横屏</string>
+    <string name="player_rotate_portrait">竖屏</string>
+    <string name="player_lock">锁定</string>
+    <string name="player_unlock">解锁</string>
+    <string name="player_settings">设置</string>
+    <string name="player_settings_title">播放设置</string>
+    <string name="player_progress_desc">播放进度</string>
 
     <string name="cast_title">投屏</string>
     <string name="cast_sheet_title">选择投屏设备</string>

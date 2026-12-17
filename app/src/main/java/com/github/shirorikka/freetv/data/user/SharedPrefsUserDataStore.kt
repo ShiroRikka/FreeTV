@@ -37,7 +37,7 @@ class SharedPrefsUserDataStore(
     override suspend fun update(transform: (UserData) -> UserData): UserData = mutex.withLock {
         withContext(ioDispatcher) {
             val current = decode(prefs.getString(KEY_USER_DATA, null))
-            val updated = transform(current)
+            val updated = transform(current).sanitized()
             val encoded = json.encodeToString(UserData.serializer(), updated)
             prefs.edit().putString(KEY_USER_DATA, encoded).commit()
             updated
@@ -47,7 +47,7 @@ class SharedPrefsUserDataStore(
     private fun decode(raw: String?): UserData {
         if (raw.isNullOrBlank()) return UserData()
         return try {
-            json.decodeFromString(UserData.serializer(), raw)
+            json.decodeFromString(UserData.serializer(), raw).sanitized()
         } catch (cause: Exception) {
             // 损坏的数据宽容回退默认；下一次 update 会用合法 JSON 覆盖
             UserData()
