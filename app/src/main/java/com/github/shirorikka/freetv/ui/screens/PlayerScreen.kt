@@ -45,6 +45,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -113,6 +114,10 @@ import kotlinx.coroutines.launch
  * - 顶栏"投屏"打开投屏面板（[CastPanel] / [CastStatusBar]），流程与既有投屏一致；
  * - 底栏"选集/换源"打开底部面板（[EpisodeLinePanel]）：横向线路列表 + 当前线路
  *   的分集网格；面板展开时控制层保持可见、自动隐藏计时暂停，系统返回键先收起面板；
+ * - 顶栏"设置"打开播放设置面板（[SettingsPanel]）：音量/亮度滑杆、"自动下一集"开关
+ *   （默认开，经 UserDataStore 持久化）与"倍速记忆"（展示当前倍速并选择默认倍速）；
+ * - 播放结束：自动下一集开启且有下一集时由控制器自动切集；最后一集或关闭自动下一集时
+ *   显示结束覆盖层（[PlaybackEndedOverlay]），提供"重播"与"返回"，不自动循环；
  * - 锁定状态只保留解锁与必要返回，系统返回键仍可离开播放页。
  */
 @OptIn(UnstableApi::class)
@@ -249,6 +254,15 @@ fun PlayerScreen(
         controller.closePanel()
     }
 
+    // 进入播放结束态：收起菜单/设置面板/拖动状态，保证重播与返回覆盖层不被遮挡
+    LaunchedEffect(state.playbackEnded) {
+        if (state.playbackEnded) {
+            speedMenuOpen = false
+            settingsVisible = false
+            seekingPositionMs = null
+        }
+    }
+
     // 手势层仅在允许手势且无面板遮挡时挂载；锁定/出错/全部线路失败/选集面板
     // 展开时整层移除，保证仅解锁按钮、返回与覆盖层/面板按钮可点。
     val gesturesEnabled = PlayerGestureLogic.gesturesAllowed(state) &&
@@ -256,7 +270,7 @@ fun PlayerScreen(
         !speedMenuOpen &&
         !(cast.visible && cast.sheetVisible)
 
-    // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、选集面板未展开、
+    // 3.5 秒无操作自动隐藏（仅播放中且未暂停、未出错、未锁定、未播完、选集面板未展开、
     // 菜单未展开时）；面板展开期间计时暂停，面板收起后重新计时
     LaunchedEffect(
         state.controlsVisible,
@@ -264,6 +278,7 @@ fun PlayerScreen(
         state.locked,
         state.showError,
         state.allLinesFailed,
+        state.playbackEnded,
         state.panelVisible,
         cast.sheetVisible,
         speedMenuOpen,
@@ -276,6 +291,7 @@ fun PlayerScreen(
             !state.locked &&
             !state.showError &&
             !state.allLinesFailed &&
+            !state.playbackEnded &&
             !state.panelVisible &&
             !cast.sheetVisible &&
             !speedMenuOpen &&
@@ -466,7 +482,7 @@ fun PlayerScreen(
                     .statusBarsPadding()
                     .padding(16.dp),
             )
-        } else if (state.controlsVisible && !state.showError && !state.allLinesFailed) {
+        } else if (state.controlsVisible && !state.showError && !state.allLinesFailed && !state.playbackEnded) {
             PlayerTopBar(
                 state = state,
                 onBack = {
@@ -596,7 +612,7 @@ fun PlayerScreen(
             }
         }
 
-        // 设置面板：音量/亮度滑杆（后续票在此基础上追加自动下一集等开关）
+        // 设置面板：音量/亮度滑杆 + 自动下一集开关 + 倍速记忆（当前倍速/默认倍速选择）
         if (settingsVisible && !state.locked && !state.showError && !state.allLinesFailed) {
             SettingsPanel(
                 volume = volume,
@@ -609,6 +625,16 @@ fun PlayerScreen(
                     touch()
                     brightnessTouched = true
                     brightness = it
+                },
+                autoNextEpisode = state.autoNextEpisode,
+                onAutoNextChange = { enabled ->
+                    touch()
+                    controller.setAutoNextEpisode(enabled)
+                },
+                speed = state.speed,
+                onSpeedChange = { speed ->
+                    touch()
+                    controller.setSpeed(speed)
                 },
                 onClose = {
                     touch()
@@ -654,6 +680,20 @@ fun PlayerScreen(
                 onRetryAndSwitch = {
                     interactionTick++
                     controller.retryAndSwitchLine()
+                },
+                onBack = onBack,
+            )
+        }
+
+        // 播放结束覆盖层：自动下一集未触发（已到最后一集或自动下一集关闭）时展示；
+        // 不自动循环，只提供"重播"与"返回"，并拦截下层控制层/手势的点击
+        if (!state.allLinesFailed && !state.showError && state.playbackEnded) {
+            PlaybackEndedOverlay(
+                isLastEpisode = state.isLastEpisode,
+                autoNextEpisode = state.autoNextEpisode,
+                onReplay = {
+                    interactionTick++
+                    controller.replay()
                 },
                 onBack = onBack,
             )
@@ -864,12 +904,20 @@ private fun LockedControls(
     }
 }
 
+/**
+ * 播放设置面板：音量/亮度滑杆、“自动下一集”开关与“倍速记忆”。
+ * 面板自身可纵向滚动，避免横屏/小屏时内容被裁切；所有改动即时生效并经控制器持久化。
+ */
 @Composable
 private fun SettingsPanel(
     volume: Float,
     onVolumeChange: (Float) -> Unit,
     brightness: Float,
     onBrightnessChange: (Float) -> Unit,
+    autoNextEpisode: Boolean,
+    onAutoNextChange: (Boolean) -> Unit,
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -879,6 +927,7 @@ private fun SettingsPanel(
             .widthIn(max = 420.dp)
             .clip(MaterialTheme.shapes.medium)
             .background(OVERLAY_PANEL_COLOR)
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -899,6 +948,123 @@ private fun SettingsPanel(
             brightness = brightness,
             onBrightnessChange = onBrightnessChange,
         )
+
+        // 自动下一集：默认开启，关闭后播完只展示结束状态（重播/返回）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.player_auto_next),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                )
+                Text(
+                    text = stringResource(R.string.player_auto_next_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.LightGray,
+                )
+            }
+            Switch(
+                checked = autoNextEpisode,
+                onCheckedChange = onAutoNextChange,
+            )
+        }
+
+        // 倍速记忆：展示当前倍速，选择即设为默认倍速并在下次进入播放页恢复
+        Text(
+            text = stringResource(R.string.player_speed_memory),
+            style = MaterialTheme.typography.titleSmall,
+            color = Color.White,
+        )
+        Text(
+            text = stringResource(
+                R.string.player_speed_memory_hint,
+                PlayerLogic.speedLabel(speed),
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.LightGray,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            UserData.PLAYER_SPEED_OPTIONS.forEach { option ->
+                FilterChip(
+                    selected = speed == option,
+                    onClick = { onSpeedChange(option) },
+                    label = { Text(PlayerLogic.speedLabel(option)) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 播放结束覆盖层：本集播完且没有自动切到下一集（已到最后一集或关闭“自动下一集”）时展示。
+ * 全屏遮罩吞掉下层点击与手势，只提供“重播”（从头播放本集）与“返回”。
+ */
+@Composable
+private fun PlaybackEndedOverlay(
+    isLastEpisode: Boolean,
+    autoNextEpisode: Boolean,
+    onReplay: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val hintRes = when {
+        isLastEpisode -> R.string.player_ended_last_hint
+        !autoNextEpisode -> R.string.player_ended_auto_next_off_hint
+        else -> R.string.player_ended_hint
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xCC000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(24.dp)
+                .widthIn(max = 420.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(OVERLAY_PANEL_COLOR)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = stringResource(
+                    if (isLastEpisode) R.string.player_ended_last_title
+                    else R.string.player_ended_title,
+                ),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(hintRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.LightGray,
+                textAlign = TextAlign.Center,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onReplay) {
+                    Text(stringResource(R.string.player_replay))
+                }
+                Button(onClick = onBack) {
+                    Text(stringResource(R.string.player_back))
+                }
+            }
+        }
     }
 }
 

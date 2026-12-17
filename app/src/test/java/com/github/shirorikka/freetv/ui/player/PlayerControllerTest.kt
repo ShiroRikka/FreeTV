@@ -495,6 +495,263 @@ class PlayerControllerTest {
         assertFalse(controller.state.value.panelVisible)
     }
 
+    // ---- 自动下一集与播放结束（issue #33） ----
+
+    @Test
+    fun autoNextAdvancesOnPlaybackEndedAndReloadsNextMedia() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 0)
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+
+        fake.emitPlaybackState(Player.STATE_ENDED)
+
+        val state = controller.state.value
+        assertEquals(0, state.lineIndex)
+        assertEquals(1, state.episodeIndex)
+        assertEquals("https://a/2.m3u8", state.currentEpisode?.url)
+        assertFalse(state.playbackEnded)
+        assertTrue(state.endHandled)
+        assertEquals(preparesBefore + 1, fake.prepareCount)
+        assertEquals("https://a/2.m3u8", fake.mediaUrls.last())
+        assertTrue(fake.playWhenReady)
+        assertEquals("https://a/2.m3u8", cast.state.value.mediaUrl)
+        assertEquals("第02集 · 线路1", cast.state.value.title)
+    }
+
+    @Test
+    fun repeatedEndedEventsDoNotDoubleAdvanceAndLastEpisodeStops() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(multiLine), 0, 0)
+        controller.attach(fake.player)
+
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(1, controller.state.value.episodeIndex)
+        val preparesAfterFirst = fake.prepareCount
+        val mediaAfterFirst = fake.mediaUrls.toList()
+
+        // 同一集的重复结束事件被忽略，不会连跳到第 03 集
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(1, controller.state.value.episodeIndex)
+        assertEquals(preparesAfterFirst, fake.prepareCount)
+        assertEquals(mediaAfterFirst, fake.mediaUrls)
+
+        // 新一集真正开始播放后，再次播完可继续自动下一集
+        fake.emitIsPlaying(true)
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(2, controller.state.value.episodeIndex)
+        assertEquals("https://b/3.m3u8", controller.state.value.currentEpisode?.url)
+        assertEquals("https://b/3.m3u8", fake.mediaUrls.last())
+        val preparesAfterSecond = fake.prepareCount
+
+        // 最后一集播完：进入结束态，不循环、不重载
+        fake.emitIsPlaying(true)
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(2, controller.state.value.episodeIndex)
+        assertTrue(controller.state.value.playbackEnded)
+        assertTrue(controller.state.value.controlsVisible)
+        assertEquals(preparesAfterSecond, fake.prepareCount)
+        assertEquals("https://b/3.m3u8", fake.mediaUrls.last())
+
+        // 结束态下重复的结束事件不再重载
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(preparesAfterSecond, fake.prepareCount)
+        assertEquals(2, controller.state.value.episodeIndex)
+    }
+
+    @Test
+    fun lastEpisodeEndedShowsEndedWithoutLoopingOrReloading() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1, multiLine), 0, 1) // 线路1第02集 = 最后一集
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+        val mediaBefore = fake.mediaUrls.toList()
+
+        fake.emitPlaybackState(Player.STATE_ENDED)
+
+        val state = controller.state.value
+        assertEquals(0, state.lineIndex)
+        assertEquals(1, state.episodeIndex)
+        assertEquals("https://a/2.m3u8", state.currentEpisode?.url)
+        assertTrue(state.playbackEnded)
+        assertTrue(state.endHandled)
+        assertFalse(state.isPlaying)
+        assertTrue(state.controlsVisible)
+        assertEquals(preparesBefore, fake.prepareCount)
+        assertEquals(mediaBefore, fake.mediaUrls)
+        assertEquals("https://a/2.m3u8", cast.state.value.mediaUrl) // 仍停留在本集
+    }
+
+    @Test
+    fun autoNextDisabledShowsEndedWithoutAdvancingOrReloading() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val store = InMemoryUserDataStore(UserData(autoNextEpisode = false))
+        val controller = PlayerController(cast, store, scope)
+        val fake = FakePlayer()
+        controller.start(listOf(multiLine), 0, 0)
+        controller.attach(fake.player)
+        val preparesBefore = fake.prepareCount
+        val mediaBefore = fake.mediaUrls.toList()
+        assertFalse(controller.state.value.autoNextEpisode)
+
+        fake.emitPlaybackState(Player.STATE_ENDED)
+
+        val state = controller.state.value
+        assertEquals(0, state.episodeIndex) // 不自动切集
+        assertEquals("https://b/1.m3u8", state.currentEpisode?.url)
+        assertTrue(state.playbackEnded)
+        assertEquals(preparesBefore, fake.prepareCount)
+        assertEquals(mediaBefore, fake.mediaUrls)
+    }
+
+    @Test
+    fun autoNextPreferencePersistsAndRestoresAfterRestart() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val store = InMemoryUserDataStore()
+        val controller = controller(store, scope)
+        controller.start(listOf(line1), 0, 0)
+        assertTrue(controller.state.value.autoNextEpisode) // 默认开启
+
+        controller.setAutoNextEpisode(false)
+
+        assertFalse(controller.state.value.autoNextEpisode)
+        assertFalse(store.read().autoNextEpisode)
+
+        // 下次进入播放页（新控制器实例，同一份持久化）保持关闭
+        val restarted = controller(store, scope)
+        restarted.start(listOf(line1), 0, 0)
+        assertFalse(restarted.state.value.autoNextEpisode)
+
+        // 重新开启后同样持久化并在下次启动保持开启
+        restarted.setAutoNextEpisode(true)
+        assertTrue(restarted.state.value.autoNextEpisode)
+        assertTrue(store.read().autoNextEpisode)
+        val restartedAgain = controller(store, scope)
+        restartedAgain.start(listOf(line1), 0, 0)
+        assertTrue(restartedAgain.state.value.autoNextEpisode)
+    }
+
+    @Test
+    fun replayRestartsCurrentEpisodeAndAllowsEndingAgain() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer(durationMs = 10_000, positionMs = 10_000)
+        controller.start(listOf(line1), 0, 1)
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+        assertEquals(1, controller.state.value.episodeIndex)
+
+        controller.replay()
+
+        val replayed = controller.state.value
+        assertFalse(replayed.playbackEnded)
+        assertFalse(replayed.endHandled)
+        assertTrue(replayed.isPlaying)
+        assertEquals(0L, replayed.positionMs)
+        assertEquals(1, replayed.episodeIndex)
+        assertEquals("https://a/2.m3u8", replayed.currentEpisode?.url)
+        assertEquals(0L, fake.positionMs)
+        assertTrue(fake.playing)
+        assertTrue(fake.calls.contains("seekTo"))
+
+        // 重播后再次播完：重新进入结束态（不是被去重标记吞掉）
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+    }
+
+    @Test
+    fun togglePlayPauseAfterEndedRestartsCurrentEpisodeAndReArmsEnded() = runTest {
+        val controller = controller(
+            InMemoryUserDataStore(),
+            CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+        )
+        val fake = FakePlayer(durationMs = 10_000, positionMs = 10_000)
+        controller.start(listOf(line1), 0, 1)
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+
+        controller.togglePlayPause()
+
+        assertTrue(controller.state.value.isPlaying)
+        assertFalse(controller.state.value.playbackEnded)
+        assertEquals(0L, fake.positionMs)
+        assertTrue(fake.playing)
+
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+    }
+
+    @Test
+    fun manualEpisodeSwitchAfterEndedClearsEndedAndAutoNextUsesNewPosition() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(line1), 0, 1) // 最后一集
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+
+        controller.selectEpisode(0)
+
+        assertEquals(0, controller.state.value.episodeIndex)
+        assertFalse(controller.state.value.playbackEnded)
+        assertFalse(controller.state.value.endHandled)
+        assertEquals("https://a/1.m3u8", fake.mediaUrls.last())
+
+        // 新位置第 01 集播完：自动切到第 02 集
+        fake.emitIsPlaying(true)
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(1, controller.state.value.episodeIndex)
+        assertEquals("https://a/2.m3u8", fake.mediaUrls.last())
+    }
+
+    @Test
+    fun manualLineSwitchAfterEndedClearsEndedAndAutoNextWorksOnNewLine() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(cast, InMemoryUserDataStore(), scope)
+        val fake = FakePlayer()
+        controller.start(listOf(shortLine, multiLine), 0, 0) // 线路三只有一集
+        controller.attach(fake.player)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertTrue(controller.state.value.playbackEnded)
+
+        controller.selectLine(1)
+
+        assertEquals(1, controller.state.value.lineIndex)
+        assertEquals(0, controller.state.value.episodeIndex)
+        assertFalse(controller.state.value.playbackEnded)
+        assertFalse(controller.state.value.endHandled)
+        assertEquals("https://b/1.m3u8", fake.mediaUrls.last())
+
+        fake.emitIsPlaying(true)
+        fake.emitIsPlaying(false)
+        fake.emitPlaybackState(Player.STATE_ENDED)
+        assertEquals(1, controller.state.value.lineIndex)
+        assertEquals(1, controller.state.value.episodeIndex)
+        assertEquals("https://b/2.m3u8", fake.mediaUrls.last())
+    }
+
     /** 动态代理实现 media3 [Player]：只实现控制器会调用的方法并记录调用。 */
     private class FakePlayer(
         var durationMs: Long = 0L,

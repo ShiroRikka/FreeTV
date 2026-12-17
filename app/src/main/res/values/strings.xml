@@ -106,6 +106,16 @@
     <string name="player_panel_title">线路与选集</string>
     <string name="player_panel_close">关闭</string>
     <string name="player_panel_no_episodes">该线路暂无可播放的集</string>
+    <string name="player_auto_next">自动下一集</string>
+    <string name="player_auto_next_hint">本集播完后自动播放下一集</string>
+    <string name="player_speed_memory">倍速记忆</string>
+    <string name="player_speed_memory_hint">当前 %1$s，所选倍速下次进入播放页自动恢复</string>
+    <string name="player_ended_title">本集已播完</string>
+    <string name="player_ended_last_title">已播放最后一集</string>
+    <string name="player_ended_hint">可以重播本集或返回</string>
+    <string name="player_ended_last_hint">已到最后一集，不会循环播放</string>
+    <string name="player_ended_auto_next_off_hint">自动下一集已关闭，可以重播本集或返回</string>
+    <string name="player_replay">重播</string>
 
     <string name="cast_title">投屏</string>
     <string name="cast_sheet_title">选择投屏设备</string>

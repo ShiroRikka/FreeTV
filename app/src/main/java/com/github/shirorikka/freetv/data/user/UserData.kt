@@ -24,6 +24,9 @@ import kotlinx.serialization.Serializable
  * @param sourceOrder 播放源的展示与搜索顺序（issue #27），元素为播放源 `api`：
  *   按保存顺序排在前，未列出的配置源按配置顺序追加；已不在配置中的 api 被忽略。
  *   默认空表不写入 JSON（保持与旧版本存储格式兼容）。
+ * @param autoNextEpisode 播放器“自动下一集”开关（issue #33），默认开启：
+ *   一集播完后自动切到当前线路的下一集；关闭时播完只展示结束状态（重播/返回）。
+ *   默认值不写入 JSON（保持与旧版本存储格式兼容，旧数据缺该字段时读为开启）。
  */
 @Serializable
 data class UserData(
@@ -40,6 +43,9 @@ data class UserData(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val sourceOrder: List<String> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val autoNextEpisode: Boolean = DEFAULT_AUTO_NEXT_EPISODE,
 ) {
     /**
      * 规范化后的播放倍速：只承认菜单中提供的倍速值；其余（<=0、非有限值、
@@ -60,6 +66,9 @@ data class UserData(
 
         /** 搜索“精确匹配”开关默认值：开启。 */
         const val DEFAULT_EXACT_MATCH_ENABLED = true
+
+        /** 播放器“自动下一集”开关默认值：开启。 */
+        const val DEFAULT_AUTO_NEXT_EPISODE = true
 
         /** 倍速菜单的可选值，按从小到大排列。 */
         val PLAYER_SPEED_OPTIONS: List<Float> =
