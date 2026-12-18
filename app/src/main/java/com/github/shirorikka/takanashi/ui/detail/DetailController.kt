@@ -1,0 +1,261 @@
+package com.github.shirorikka.takanashi.ui.detail
+
+import com.github.shirorikka.takanashi.data.config.PlaySource
+import com.github.shirorikka.takanashi.data.detail.DetailRepository
+import com.github.shirorikka.takanashi.data.detail.MovieDetail
+import com.github.shirorikka.takanashi.data.detail.PlayLine
+import com.github.shirorikka.takanashi.data.detail.defaultLineIndex
+import com.github.shirorikka.takanashi.data.search.MovieSourceCandidate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** 详情页可切换的一个播放源。 */
+data class DetailSourceOption(
+    val source: PlaySource,
+    val vodId: String,
+    val episodeCount: Int? = null,
+    val isPrimary: Boolean = false,
+)
+
+/**
+ * 详情页 UI 状态。
+ *
+ * @param posterCandidates 从聚合卡片带入的封面候选（切源不清空；新开影片重置）。
+ */
+data class DetailUiState(
+    val loading: Boolean = false,
+    val detail: MovieDetail? = null,
+    val error: Boolean = false,
+    val selectedLineIndex: Int = 0,
+    val selectedEpisodeIndex: Int? = null,
+    val candidates: List<MovieSourceCandidate> = emptyList(),
+    val posterCandidates: List<String> = emptyList(),
+    val sources: List<DetailSourceOption> = emptyList(),
+    val selectedSource: PlaySource? = null,
+    val selectedVodId: String? = null,
+) {
+    /** 当前线路；无可播放线路时为 null。 */
+    val selectedLine: PlayLine? get() = detail?.lines?.getOrNull(selectedLineIndex)
+
+    /** 当前选中的源条目。 */
+    val selectedSourceOption: DetailSourceOption?
+        get() = sources.firstOrNull { it.matches(selectedSource, selectedVodId) }
+
+    /** 是否存在可切换的其他源。 */
+    val canSwitchSource: Boolean get() = sources.size > 1
+
+    /** 当前是否正在展示 [source] 上 [vodId] 的影片。 */
+    fun isShowing(source: PlaySource, vodId: String): Boolean =
+        selectedSource?.ruleId == source.ruleId && selectedVodId == vodId
+
+    /** 当前状态是否对应路由主目标（规则标识, vodId）。 */
+    fun matchesRoute(ruleId: String, vodId: String): Boolean {
+        val primary = sources.firstOrNull { it.isPrimary } ?: return false
+        return primary.source.ruleId == ruleId && primary.vodId == vodId
+    }
+
+    /**
+     * 有效封面候选：非空详情封面 + 卡片封面候选，按序去重；
+     * 详情封面缺失时直接使用卡片候选。
+     */
+    val effectivePosterCandidates: List<String>
+        get() {
+            val detailPoster = detail?.posterUrl?.trim()?.takeIf(String::isNotEmpty)
+            return (listOfNotNull(detailPoster) + posterCandidates)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }
+}
+
+/** 源条目是否匹配给定播放源与影片 id（按规则标识 + vodId 判定）。 */
+fun DetailSourceOption.matches(source: PlaySource?, vodId: String?): Boolean =
+    source != null && this.source.ruleId == source.ruleId && this.vodId == vodId
+
+/**
+ * 详情页状态持有者。缓存键与候选匹配统一按 `(规则标识, vodId)`；
+ * 加载/切换源成功时按默认线路判定重置选中线路与集。
+ */
+class DetailController(
+    private val repository: DetailRepository,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) {
+    private val _state = MutableStateFlow(DetailUiState())
+    val state: StateFlow<DetailUiState> = _state.asStateFlow()
+
+    private var loadJob: Job? = null
+    private var loadGeneration = 0L
+
+    /** 缓存键 `ruleId + NUL + vodId`。 */
+    private val detailsBySource = mutableMapOf<String, MovieDetail>()
+
+    fun open(
+        source: PlaySource,
+        movieId: String,
+        candidates: List<MovieSourceCandidate> = emptyList(),
+        posterCandidates: List<String> = emptyList(),
+    ) {
+        loadJob?.cancel()
+        val generation = ++loadGeneration
+        detailsBySource.clear()
+        val options = buildList {
+            add(DetailSourceOption(source = source, vodId = movieId, isPrimary = true))
+            candidates.forEach { candidate ->
+                val alreadyListed = any { it.matches(candidate.source, candidate.vodId) }
+                if (!alreadyListed) {
+                    add(
+                        DetailSourceOption(
+                            source = candidate.source,
+                            vodId = candidate.vodId,
+                            episodeCount = candidate.episodeCount,
+                        ),
+                    )
+                }
+            }
+        }
+        _state.value = DetailUiState(
+            loading = true,
+            candidates = candidates,
+            posterCandidates = posterCandidates.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            sources = options,
+            selectedSource = source,
+            selectedVodId = movieId,
+        )
+        startLoad(source, movieId, generation)
+    }
+
+    fun failOpen() {
+        loadJob?.cancel()
+        ++loadGeneration
+        detailsBySource.clear()
+        _state.value = DetailUiState(error = true)
+    }
+
+    fun selectSource(option: DetailSourceOption) = selectSource(option.source, option.vodId)
+
+    fun selectSource(source: PlaySource, vodId: String) {
+        val current = _state.value
+        val option = current.sources.firstOrNull { it.matches(source, vodId) } ?: return
+        if (current.isShowing(source, vodId)) return
+
+        loadJob?.cancel()
+        val generation = ++loadGeneration
+        val key = sourceKey(source.ruleId, vodId)
+        val cached = detailsBySource[key]
+        if (cached != null) {
+            val lineIndex = defaultLineIndex(cached.lines)
+            _state.update { state ->
+                state.copy(
+                    loading = false,
+                    error = false,
+                    detail = cached,
+                    selectedSource = option.source,
+                    selectedVodId = option.vodId,
+                    selectedLineIndex = lineIndex,
+                    selectedEpisodeIndex = firstEpisodeIndex(cached, lineIndex),
+                )
+            }
+            return
+        }
+        _state.update { state ->
+            state.copy(
+                loading = true,
+                error = false,
+                detail = null,
+                selectedSource = option.source,
+                selectedVodId = option.vodId,
+                selectedLineIndex = 0,
+                selectedEpisodeIndex = null,
+            )
+        }
+        startLoad(option.source, option.vodId, generation)
+    }
+
+    fun retry() {
+        val current = _state.value
+        val source = current.selectedSource ?: return
+        val vodId = current.selectedVodId ?: return
+        loadJob?.cancel()
+        val generation = ++loadGeneration
+        val cached = detailsBySource[sourceKey(source.ruleId, vodId)]
+        _state.update { state ->
+            state.copy(loading = true, error = false, detail = cached)
+        }
+        startLoad(source, vodId, generation)
+    }
+
+    fun selectLine(index: Int) {
+        _state.update { state ->
+            val targetLine = state.detail?.lines?.getOrNull(index) ?: return@update state
+            val previousEpisodeName = state.selectedLine
+                ?.episodes
+                ?.getOrNull(state.selectedEpisodeIndex ?: -1)
+                ?.name
+            val episodeIndex = when {
+                targetLine.episodes.isEmpty() -> null
+                previousEpisodeName == null -> 0
+                else -> targetLine.episodes
+                    .indexOfFirst { it.name == previousEpisodeName }
+                    .takeIf { it >= 0 } ?: 0
+            }
+            state.copy(selectedLineIndex = index, selectedEpisodeIndex = episodeIndex)
+        }
+    }
+
+    fun selectEpisode(index: Int) {
+        _state.update { state ->
+            val count = state.selectedLine?.episodes?.size ?: 0
+            if (index in 0 until count) state.copy(selectedEpisodeIndex = index) else state
+        }
+    }
+
+    private fun startLoad(source: PlaySource, vodId: String, generation: Long) {
+        val key = sourceKey(source.ruleId, vodId)
+        loadJob = scope.launch {
+            try {
+                val detail = repository.fetchDetail(source, vodId)
+                if (generation != loadGeneration) return@launch
+                detailsBySource[key] = detail
+                _state.update { state ->
+                    if (generation != loadGeneration || !state.isShowing(source, vodId)) {
+                        state
+                    } else {
+                        val lineIndex = defaultLineIndex(detail.lines)
+                        state.copy(
+                            loading = false,
+                            error = false,
+                            detail = detail,
+                            selectedLineIndex = lineIndex,
+                            selectedEpisodeIndex = firstEpisodeIndex(detail, lineIndex),
+                        )
+                    }
+                }
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Exception) {
+                if (generation != loadGeneration) return@launch
+                _state.update { state ->
+                    if (generation != loadGeneration || !state.isShowing(source, vodId)) {
+                        state
+                    } else {
+                        state.copy(loading = false, error = true, detail = detailsBySource[key])
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun sourceKey(ruleId: String, vodId: String): String = "$ruleId\u0000$vodId"
+
+/** 默认线路第 0 集：该线路有集则为 0，否则 null。 */
+private fun firstEpisodeIndex(detail: MovieDetail, lineIndex: Int): Int? =
+    if (detail.lines.getOrNull(lineIndex)?.episodes?.isNotEmpty() == true) 0 else null

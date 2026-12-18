@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
-          key: freetv-android-debug-keystore-v1
+          key: takanashi-android-debug-keystore-v1
 
       - name: Create debug signing keystore if missing
         if: steps.debug-keystore-cache.outputs.cache-hit != 'true'
@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.android/debug.keystore
-          key: freetv-android-debug-keystore-v1
+          key: takanashi-android-debug-keystore-v1
 
       - name: Run unit tests
         run: ./gradlew test --console=plain
@@ -77,14 +77,14 @@ jobs:
       - name: Prepare release asset
         run: |
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/FreeTV-debug.apk
-          ls -lh release-assets/FreeTV-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/Takanashi-debug.apk
+          ls -lh release-assets/Takanashi-debug.apk
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FreeTV-debug-apk-${{ github.run_number }}
-          path: release-assets/FreeTV-debug.apk
+          name: Takanashi-debug-apk-${{ github.run_number }}
+          path: release-assets/Takanashi-debug.apk
           retention-days: 14
 
       - name: Delete previous rolling release
@@ -98,16 +98,16 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: latest-build
           target_commitish: ${{ github.sha }}
-          name: FreeTV 开发版（最新构建）
+          name: Takanashi 开发版（最新构建）
           prerelease: true
           fail_on_unmatched_files: true
           body: |
-            FreeTV 开发版自动构建（debug 签名，可直接安装到真机）。
+            Takanashi 开发版自动构建（debug 签名，可直接安装到真机）。
 
             - 提交：`${{ github.sha }}`
             - 触发：`${{ github.event_name }}`
             - 工作流运行：[${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-            - 安装包：`FreeTV-debug.apk`（直接下载下方 Assets）
+            - 安装包：`Takanashi-debug.apk`（直接下载下方 Assets）
 
             本 Release 为滚动构建：每次 `main` 推送或手动触发都会被最新构建替换。
-          files: release-assets/FreeTV-debug.apk
+          files: release-assets/Takanashi-debug.apk

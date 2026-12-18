@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">FreeTV</string>
+    <string name="app_name">Takanashi</string>
 
     <string name="nav_search">搜索</string>
     <string name="nav_favorites">收藏</string>
@@ -46,7 +46,7 @@
     <string name="mine_cache_failed">缓存清理失败，请稍后重试</string>
     <string name="mine_about_section">关于</string>
     <string name="mine_about_version">版本 %1$s (%2$d)</string>
-    <string name="mine_about_description">本地、离线、零后端的影视聚合播放器：不内置任何播放源，由用户自行提供播放源配置进行搜索与播放。</string>
+    <string name="mine_about_description">规则仓库驱动的 Android 影视聚合播放器：不内置任何规则与播放源，由用户从独立规则仓库安装规则后搜索与播放。</string>
 
     <string name="config_url_label">配置 URL</string>
     <string name="config_save_url">保存并生效</string>
@@ -67,9 +67,9 @@
     <string name="search_action">搜索</string>
     <string name="search_progress">已返回 %1$d/%2$d 源…</string>
     <string name="search_filter_all">全部</string>
-    <string name="search_source_count">%1$d 个源</string>
+    <string name="search_source_count">%1$d 源</string>
     <string name="search_no_results">未找到相关影片</string>
-    <string name="search_no_sources">没有可用播放源，请先在“我的”页加载播放源配置</string>
+    <string name="search_no_sources">没有可用播放源，请先添加并启用规则</string>
     <string name="search_all_failed">全部播放源查询失败，可展开“失败”列表查看原因并重试单个源</string>
     <string name="search_failed_count">失败 %1$d</string>
     <string name="search_empty_result_sources">返回 0 条结果的源：%1$s</string>

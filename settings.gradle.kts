@@ -26,5 +26,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FreeTV"
+rootProject.name = "Takanashi"
 include(":app")

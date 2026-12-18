@@ -4,7 +4,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 ## Repo settings
 
-- **Repository**: [`ShiroRikka/FreeTV`](https://github.com/ShiroRikka/FreeTV) — public, issues enabled.
+- **Repository**: [`ShiroRikka/Takanashi`](https://github.com/ShiroRikka/Takanashi) — public, issues enabled.
 - **Default branch**: `main`.
 - **Ownership**: the user's own repo. `gh` resolves it automatically when run inside a clone.
 - File issues **only** into this repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it.

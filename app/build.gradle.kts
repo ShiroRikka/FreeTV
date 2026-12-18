@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,13 +6,13 @@ plugins {
 }
 
 android {
-    namespace = "com.github.shirorikka.freetv"
+    namespace = "com.github.shirorikka.takanashi"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.github.shirorikka.freetv"
+        applicationId = "com.github.shirorikka.takanashi"
         minSdk = 35
         targetSdk = 37
         versionCode = 1

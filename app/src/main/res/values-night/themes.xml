@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 启动窗口跟随系统深色。 -->
-    <style name="Theme.FreeTV" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Takanashi" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorBackground">@color/window_background_dark</item>
     </style>
 </resources>

@@ -16,6 +16,6 @@ Edit the "Label in our tracker" column to match whatever vocabulary you actually
 
 ## Tracker state
 
-All five labels exist in [`ShiroRikka/FreeTV`](https://github.com/ShiroRikka/FreeTV).
+All five labels exist in [`ShiroRikka/Takanashi`](https://github.com/ShiroRikka/Takanashi).
 `wontfix` was already present as a GitHub default label; the other four were created during
 issue-tracker setup. See `issue-tracker.md` for the `gh label list` / `gh label create` commands.

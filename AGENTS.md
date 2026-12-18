@@ -4,14 +4,16 @@ Instructions for AI coding agents working in this repository.
 
 ## What this repo is
 
-FreeTV is an Android app (Kotlin, Jetpack Compose, single `:app` module,
-`com.github.shirorikka.freetv`). It is currently at the generated-project scaffold stage.
+Takanashi is an Android video aggregation player (Kotlin, Jetpack Compose, single `:app` module,
+`com.github.shirorikka.takanashi`). It already ships rule-driven video search, detail, playback,
+casting, favorites and playback records. Rule content comes from the independent rule repository
+`ShiroRikka/TakanashiRules`; the app never bundles rule content.
 
 ## Agent skills
 
 ### Issue tracker
 
-GitHub Issues in [`ShiroRikka/FreeTV`](https://github.com/ShiroRikka/FreeTV) (public), via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+GitHub Issues in [`ShiroRikka/Takanashi`](https://github.com/ShiroRikka/Takanashi) (public), via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
