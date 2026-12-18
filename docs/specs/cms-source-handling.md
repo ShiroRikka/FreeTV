@@ -1,0 +1,202 @@
+# CMS 源处理规格（Takanashi）
+
+- 来源：wayfinder 地图 #53 / 决策票 #60「定稿 CMS 源处理规格（对照 MoonTVPlus 对齐）」。
+- 决策记录：ADR-0005（取代 ADR-0004）。术语以 `GLOSSARY.md` 为准。
+- 输入模型：`PlaySource(ruleId, name, api)` 由 **已安装规则** 派生（#57）；规则文件只有 `id/name/api/version/author`，**不含** `detail`、`cache_time`、`headers`（#57/#58）。旧 `ConfigStore` / `RecommendedConfig` / `SourceConfigParser` 退役（#57/#59）。
+- 范围：`data/source`、`data/search`、`data/detail` 及直接依赖（`PlaybackUrls`、`DetailController`、`SearchController`、详情路由/详情页封面交接、规则变更处的缓存失效接线）。只定规格，不写产品代码。包名/目录全量改名归 #62，本文沿用当前 FreeTV 路径。
+- 事实依据：#54《MoonTVPlus 源处理链路调研》、#55《FreeTV CMS 源处理链路现状盘点》（含缺口 G1–G18）。
+
+## 0. 对照 MoonTVPlus 的取舍总表
+
+| 主题 | MoonTVPlus 做法 | Takanashi 决定 | 理由 |
+|---|---|---|---|
+| 搜索请求 | `?ac=videolist&wd=&pg=`，Chrome UA + `Accept: application/json`，无 Referer | **采用**（同 FreeTV） | 实测协议一致，无需改 |
+| 超时 | 搜索/详情单请求 8s/10s；路由级每源 20s race | **采用单请求 8s**；不做路由级 race（无服务端）；主/旧契约、详情两次尝试各自独立 8s | 修 G1：主/旧契约共用 8s 会误报慢源超时 |
+| 搜索分页 | `min(pagecount, 5)`，2..N 页并发追加，跨页不去重 | **否决 5 页**：保留 ≤3 页、跨页按非空 `vod_id` 去重 | ADR-0004：手机端流量/耗时；去重减少重复卡片 |
+| 集数解析 | 只认 `.m3u8` 结尾、取集数最多一组、0 集丢弃整条 | **否决严格过滤**：保留全部线路、任意 http(s) 地址；裸 URL/内嵌线路名兜底保留 | 只认 `.m3u8` 会整源滤空 `/play/` 源（如金鹰） |
+| 详情请求 | 只用 `ac=videolist&ids=`，不校验 id；`vod_content` 正则抠 m3u8 兜底 | **部分采用**：不读 `detail` 字段（无此字段）、保留一次 `ac=detail` 回退与 `vod_id` 校验；**否决** `vod_content` 正则兜底 | 防 `ac=detail` 忽略 ids 返回最新列表；正则抠简介易误抓且无实测收益 |
+| 搜索失败 | 静默 `[]`、403/超时 10 分钟负缓存、无重试/自动禁用 | **否决静默与负缓存**：保留失败源可见 + 单源重试；不引入负缓存/自动禁用/权重体检 | 保留 FreeTV 失败可见性；负缓存掩盖瞬时故障 |
+| 并发/限流 | 全源并发、无上限、无退避 | **采用**（同 FreeTV：每源第 1 页并发，后续页每源最多 2 并发） | 28 源规模无需队列/限流 |
+| 图片 | `vod_pic` 直连；仅豆瓣/TMDB/Bangumi 走 `/api/image-proxy` | **采用直连** + 现有图片请求头；**否决**应用内图片代理 | 代理需服务端、有 SSRF 面；CMS 封面本就直接加载 |
+| 搜索缓存 | `(sourceKey, query, page)`，TTL 10 分钟、1000 条，含负缓存 | **采用键加入规则标识**：`(ruleId, api, 关键词, 页)`、TTL 10 分钟、500 条；仅成功页（含空结果）写入；规则变更时失效 | #57 规则标识为源身份；不缓存失败 |
+| `cache_time` / `weight` / `proxyMode` / 自动禁用 | 有 | **不采用** | 规则 schema 无这些字段（#57）；App 不体检，健康检查另待选源策略 |
+
+## 1. 搜索
+
+### 1.1 请求构造、超时与重试
+
+- 主契约：`CmsUrls.search(api, keyword, page)` → `?ac=videolist&wd=<encodeQueryValue(关键词)>&pg=<页码>`（第 1 页同样带 `pg=1`）。`?url=` 包装源的内层合并编码由 `CmsUrls.build` 处理（不变）。
+- 旧契约回退：`CmsUrls.legacySearch(api, keyword)` → `?wd=<编码关键词>`。
+- 请求头：桌面 Chrome UA（`CmsUrls.BROWSER_USER_AGENT`）+ `Accept: application/json`；**无 Referer**、无 Cookie、无自定义头。
+- 超时（修 G1）：**每个 HTTP 请求独立 8_000ms** `withTimeout`。
+  - 第 1 页主契约请求独占 8s。主契约网络错误 / HTTP 非 2xx / 超时 → 该源直接按对应失败分类，**不回退**旧契约。
+  - 仅当主契约返回成功且「不可解析（含根非对象）」或「可解析但 `list` 缺失/null/为空」时，才发旧契约；旧契约另起 8s。
+  - 主契约 `list` 非空即采用（即使条目全部被过滤成 0 条），属于成功空结果，不回退、不标失败。
+- 重试：**不做自动重试**；仅保留用户触发的单源重试（`querySource`），重试路径与搜索完全一致并共享缓存。
+
+### 1.2 并发与限流
+
+- 每个启用播放源一个协程并发查询第 1 页，**无全局并发上限**；任一源第 1 页返回立即发射聚合快照（渐进流式）。
+- 第 2..3 页：每源按页码并发抓取，最多 2 个在途请求（`min(pagecount, 3) - 1`）。
+- 不引入按域名限流、请求队列、退避重试或熔断。
+
+### 1.3 响应解码与 JSON 容错
+
+- 响应**按字节读取**后统一解码（新增纯函数，如 `data/source/CmsTextDecoder.kt`）：
+  1. `Content-Type` 带有效 `charset` → 按该 charset 解码；
+  2. 无 charset → 先用严格 UTF-8 解码（遇到非法字节即失败），失败则按 `GB18030` 解码；
+  3. 去掉前导 UTF-8 BOM（`\uFEFF`），再 `trim()` 首尾空白。
+  - 覆盖搜索与详情（修 G4）。
+- `vod_id`、`pagecount`、`vod_year`、`vod_remarks` 等字段一律按 JSON 原始字符串内容读取（`JsonPrimitive.content`），**不转数值**，大整数 `vod_id` 保持精度。
+- 搜索 JSON 语义（`SearchRepository.parsePage`）：
+  - 整体不可解析、或根节点不是 JSON 对象 → 视为不可解析（主契约触发旧契约回退；旧契约/后续页按 ParseError/忽略）；
+  - 根为对象且 `list` 缺失或为 null/空 → 成功空结果；
+  - `list` 存在但不是数组 → ParseError（不再当空结果）；
+  - `list` 中非对象元素、缺/空 `vod_name`、0 集条目 → 跳过该条目；
+  - `pagecount`：取 `.content` trim 后 `toIntOrNull()`，仅 `>0` 采用，否则 1；
+  - **不校验 `code` / `msg` / `total`**。
+- 详情 JSON 语义见 §2.1。
+
+### 1.4 多页抓取与去重
+
+- 保留 ADR-0004：`pagecount` 只看第 1 页；页数上限 `min(pagecount, 3)`；旧契约回退页不分页、`pagecount` 视为 1。
+- 第 2..3 页并发抓取，按页码升序合并；任一后续页失败/超时/不可解析只忽略该页，不把整源标记失败、不缓存失败页。
+- 跨页去重：按 `vod_id.trim()` 非空的条目去重，保留首次出现；空 `vod_id` 不去重。第 1 页在前。
+
+### 1.5 搜索缓存
+
+- 键：`(ruleId, api, keyword, page)`；`keyword` 为 trim 后原文（大小写敏感）。
+- TTL 10 分钟、容量上限 500、进程内 `ConcurrentHashMap`、仅成功页（含成功空结果）写入、失败不缓存、不持久化。
+- 失效：`SearchRepository` 提供 `invalidateRule(ruleId)`（清除该规则标识的全部缓存页；可另提供全清）。规则**安装 / 覆盖更新 / 删除**时由规则变更入口调用；规则的启用/禁用、排序变化**不**清缓存（只影响聚合与参与源）。
+- 单源重试与搜索共享缓存；手动重试失败源时因失败页未缓存会真实重发请求。
+
+### 1.6 条目解析
+
+- `vod_name` trim 后非空，否则跳过；
+- `vod_play_from` / `vod_play_url` 交 `parsePlayLines`（§2.2）；`episodeCount` = 各线路最大集数；`episodeCount == 0` 的条目直接丢弃（0 集条目不算可播影片）；
+- `vod_id` trim 为字符串（缺失为空串）；`vod_pic` 经 `CoverUrl.normalize(raw, api)`；`vod_year` 仅接受四位数字整串；`vod_remarks` trim 非空保留。
+
+### 1.7 聚合、排序、精确匹配与默认源
+
+- 聚合规则保持不变：规整片名 + 年份键、同源同键去重取集数多者、无年份条目并入同规整片名每张有年份卡、卡片展示字段取配置顺序首个非空、`episodeCount` 取最大、封面候选按配置顺序去重、输出按首次出现顺序、源过滤只保留含该源条目的卡片。
+- **默认源修正（G9）**：
+  - `defaultEntry` 只在 `hasDetail`（`vodId` 非空白）的源条目中选集数最多者，并列取配置顺序靠前；整卡都没有 `hasDetail` 条目时退回旧规则（集数最多、并列靠前），卡片保留展示但不可打开详情。
+  - `openEntry(sourceFilter)`：过滤源条目存在且 `hasDetail` → 用它；否则退回 `defaultEntry`。
+  - `openTarget` 的 `candidates` 只包含其余 `hasDetail` 条目；新增携带 `posterCandidates`（卡片封面候选，见 §2.6）。
+- 相关性评分与排序保持现状（完全相等 100 / 前缀 80 / 包含 60 / 模糊 20–40 + 年份加分；总分降序 → 年份降序 → 规整标题升序 → 稳定）。
+- **精确匹配过滤修正（G8）**：默认开启的「精确匹配」开关仍是「标题包含」过滤（不是字面相等），但判定改为：**卡片上任一来源条目的规整片名包含规整关键词即保留该卡片**；规整关键词为空时全部保留；关闭则展示全部。评分仍用卡片 `title`。
+
+### 1.8 失败与三类非成功源
+
+- 保留 ADR-0004 与现有词汇：
+  - 失败源：首请求 `Timeout` / `HttpError`（非 2xx）/ `ParseError`（含 `list` 非数组、旧契约不可解析）/ `NetworkError`；可见、可单源重试、不可作为过滤源；
+  - 空结果源：成功但无任何可播影片（含 `list` 缺失/null/空、条目全被过滤）；不算失败、不提供重试、单独标注；
+  - 疑似搜索不可用源：成功返回非空列表但整页 0 条影片规整片名包含规整关键词；只提示、不删结果、不算失败。
+- 不引入 MoonTVPlus 式静默、负缓存、自动禁用、源权重或健康分。
+
+## 2. 详情与选集
+
+### 2.1 详情请求与校验
+
+- 请求序列（同 `GLOSSARY.md`「影片详情」）：`ac=videolist&ids=<encodeQueryValue(id)>` → 失败回退一次 `ac=detail&ids=<encodeQueryValue(id)>`；URL 统一经 `CmsUrls.build`（`?url=` 包装源兼容）。
+- `id` 只要求 trim 后非空白（否则直接 `DetailFetchException`，不发请求），不做正则限制，统一 URL 编码。
+- 每次尝试独立 8s `withTimeout`（最坏 16s）；协程取消向上传播。
+- 校验（任一条不满足即该次尝试失败并回退/报错）：
+  - 响应解码按 §1.3（含 BOM / GB18030 / trim）；
+  - 整体不可解析、根不是对象、`list` 非数组或为空、首条目非对象 → 失败；
+  - 首条目 `vod_id`（原始字符串内容）trim 后必须等于请求 id（区分字符串/数字字面量，不做数值转换）；
+  - `vod_name` trim 后非空；
+  - **不校验 `code`**。
+- 可选字段缺失宽容：`vod_pic` → `CoverUrl.normalize(raw, api)`；`vod_content` → 现有 `stripHtml`；`vod_year` / `type_name` / `vod_remarks` trim 非空保留。
+- 两次尝试都失败 → 抛 `DetailFetchException`（保留首次失败为 suppressed），UI 报错供重试。
+- 无仓库级缓存；沿用 `DetailController` 内存缓存，键改为 `(规则标识, vodId)`（#57 身份），候选去重与 `matches` 同样按 `(规则标识, vodId)`。
+
+### 2.2 线路与集解析（`parsePlayLines`）
+
+- 结构保持现状：
+  - 线路体按 `$$$` 切分；整串无 `$$$` 时按 `###` 切分；集按 `#` 切分；`集名$地址` 以首个 `$` 为界；
+  - `vod_play_from` 按 `$$$` 切线路名并与线路体按位置配对（空名/纯分隔符名丢弃；无名对应的体忽略，无体的名丢弃）；
+  - 线路名内嵌形态 `线路名$…` 保留；整串无 `$` 且含地址时按裸 URL 分集保留；
+  - 无 `$` 的裸地址分集自动 `第N集`；无名线路自动 `线路N`；单线路无名用「正片」；
+  - 结果中每条线路至少含 1 个 **可播地址**（§2.3），否则整条线路丢弃。
+- 收紧两处（修 G7）：
+  - **地址校验**：`集名$地址` 分支的地址 trim 后必须满足 **可播地址** 规则（`http://` 或 `https://` 开头、忽略大小写、不含空白）；相对路径、无 scheme、非 http(s) 地址一律丢弃（裸 URL 分支同规则）；
+  - **集名/线路名清洗**：集名 trim 并把内部连续空白压成单个空格，其余文字保留原文；集名清洗后为空 → 自动命名 `第N集`（N 为「该线路内已保留集的序号」，从 1 开始）；线路名 trim（空名规则同上）。
+- 不按扩展名/域名判定可播：`.m3u8`、`.mp4`、`/play/<id>`、`/share/<id>` 等 http(s) 地址均作为集地址保留。
+
+### 2.3 可播判定与无可用集过滤
+
+- **可播地址**：`http(s)://` 开头且不含空白的地址（GLOSSARY）。可播集 = 绑定可播地址的集。
+- 搜索：没有任何可播集的条目直接过滤（§1.6）；详情：`vod_play_url` 缺失/脏 → 0 条线路，详情仍成功、`playable = false`（UI 显示无可播放线路），不算详情失败。
+- 不对地址做网络可用性预检；「地址可访问」不在解析期判断。
+
+### 2.4 播放页地址
+
+- `/play/<单段>`：保留 `PlaybackUrls.resolve` 经验兜底——仅 http/https、路径为 `/play/<单段>`（可带尾斜杠）时，补成 `<原路径>/index.m3u8`，保留原 query/fragment；其它形态原样返回。
+- `/share/<id>`：**不解析**其 HTML/JS 内的 m3u8；作为普通 **可播地址** 保留在集列表中（解析期语法可播），播放失败时走现有「播放失败 → 重试并切换线路」流程。
+- v1 **不做**：播放页 HTML 嗅探、WebView、外部播放器转交、代理抓取播放页。
+
+### 2.5 默认线路
+
+- 新增纯函数 `defaultLineIndex(lines)`：返回第 0 条起第一条「含至少一个非 `/share/` 可播地址的集」的线路下标；若全部线路都只含 `/share/` 形态地址，或没有线路，返回 0。
+- `/share/` 形态判定：http(s) URL 的路径部分（`?`/`#` 之前）以 `/share/` 开头（忽略大小写）。
+- `DetailController` 在详情加载成功、切换源成功时把默认选中线路从固定 0 改为 `defaultLineIndex(detail.lines)`；`selectedEpisodeIndex` 取该线路第 0 集（有集即 0，无集为 null）；`selectLine` 的同名集保持逻辑不变。
+- 线路仍全部展示可选，`/share/` 线路不被隐藏。
+
+### 2.6 封面与详情页封面候选
+
+- 不引入应用内图片代理、不改写封面 URL。保留：
+  - 封面加载统一带浏览器 UA 与图片 `Accept`（`ImageRequestHeaders`），仅 `*.doubanio.com` 追加豆瓣 Referer；其余图床不加 Referer；
+  - `CoverUrl.normalize` 规整规则（搜索与详情共用）；
+  - 卡片封面候选 `PosterFallbackState`：按候选顺序回退，全部失败延迟 2s 重试首项一次，再失败显示占位图。
+- 补齐：从 **聚合卡片** 打开详情时把卡片 `posterCandidates` 一并交接（详情路由参数不变，随现有内存交接结构携带，不塞进 URL）。
+  - `DetailUiState` 增加 `posterCandidates`（打开时写入卡片候选；切源不清；新开影片重置；从收藏/继续观看打开时为「仅详情封面」空候选）。
+  - 详情页有效封面候选 = `[detail.posterUrl（非空）] + 卡片 posterCandidates`，按顺序去重；主海报与背景图都按此列表回退（同一套 `PosterFallbackState` 逻辑）；详情封面缺失时可直接用卡片候选。
+
+## 3. 文件级变更清单
+
+### 3.1 `data/source`
+
+| 文件 | 变更 |
+|---|---|
+| `CmsTextDecoder.kt`（新增） | 纯函数：`decode(bytes, contentTypeCharset)` → charset 优先 → 严格 UTF-8 失败回退 GB18030 → 去前导 BOM → trim |
+| `OkHttpSourceApi.kt` | 读 `body.bytes()` 交 `CmsTextDecoder` 解码（不再直接 `body.string()`）；请求头（UA + `Accept: application/json`）、非 2xx 抛 `HttpStatusException`、取消传播不变 |
+| `CmsUrls.kt` | 无逻辑变化（主/旧契约、`build`、`encodeQueryValue` 保留） |
+| `CoverUrl.kt` | 不变 |
+| `ImageRequestHeaders.kt` | 不变（UA、图片 Accept、`*.doubanio.com` Referer） |
+| `SourceApi.kt` / `HttpStatusException.kt` / `ScriptedSourceApi.kt` | 接口不变；`ScriptedSourceApi` 继续作为网络假体 |
+
+### 3.2 `data/search`
+
+| 文件 | 变更 |
+|---|---|
+| `SearchRepository.kt` | ① 第 1 页超时拆分：主契约独立 8s，旧契约回退另起 8s（G1）；② `parsePage` 按 §1.3：根非对象抛 `SourceParseException`，`list` 缺失/null → 空成功，`list` 非数组 → `SourceParseException`；③ 缓存键加 `ruleId`，新增 `invalidateRule(ruleId)`；④ 其余（并发、渐进快照、3 页上限、跨页去重、缓存 TTL/容量、失败分类、单源重试、`querySource`）保留 |
+| `SearchModels.kt` | 不变（`SourceFailureReason`、`hasDetail`、`SearchAggregate` 等） |
+| `SearchAggregation.kt` | `defaultEntry` 仅在 `hasDetail` 条目中选集数最大（整卡无则退回旧规则）；`openEntry` 过滤源条目无 `hasDetail` 时退回默认源；`openTarget.candidates` 仅 `hasDetail` 条目，并新增 `posterCandidates` |
+| `SearchRelevance.kt` | `sortAndFilter` 的 `exactMatch` 过滤改为「任一源条目规整片名包含规整关键词」；评分与排序不变 |
+| `ui/search/SearchController.kt` | 打开详情时把卡片 `posterCandidates` 随候选一并交接；其余不变 |
+
+### 3.3 `data/detail`
+
+| 文件 | 变更 |
+|---|---|
+| `DetailRepository.kt` | 解码走 `CmsTextDecoder`；`parseDetail` 校验保持（根对象、list 数组、首条目对象、`vod_id` 相等、`vod_name` 非空、忽略 `code`）；每次尝试独立 8s 不变；不做 `vod_content` 正则兜底 |
+| `PlayLines.kt` | ① `isPlayableUrl` 收紧为 http(s)（忽略大小写、不含空白），`集名$地址` 分支同样校验；② 集名 trim + 空白压缩、空名自动 `第N集`；线路名 trim；③ 新增 `isSharePageUrl(url)` 与 `defaultLineIndex(lines)` 纯函数 |
+| `ui/detail/DetailController.kt` | 缓存键 `(ruleId, vodId)`；`DetailSourceOption.matches` 按 `(ruleId, vodId)`；加载/切源成功时 `selectedLineIndex = defaultLineIndex(detail.lines)`、集下标取该线第 0 集；`open` 增加 `posterCandidates` 入状态；`DetailUiState` 增加 `posterCandidates` |
+| `ui/player/PlaybackUrls.kt` | 逻辑不变（`/play/<单段>` 补 `/index.m3u8`）；确认仅 http/https 且 `/share/` 原样返回 |
+| `ui/screens/DetailScreen.kt` | 主海报与背景图按「详情封面 + 卡片封面候选」列表回退（复用 `PosterFallbackState`） |
+| `ui/navigation/FreeTvNavHost.kt` | 详情内存交接（`candidatesByTarget`）同址携带 `posterCandidates` 并在 `detailController.open(...)` 传入；路由参数不变 |
+| 规则变更入口（#59 落地的 `RuleStore`/规则控制器） | 规则安装、覆盖更新、删除后调用 `searchRepository.invalidateRule(ruleId)`；启用/禁用/排序不调用 |
+
+## 4. 测试要求
+
+- 每个变更点配 JVM 单测（纯函数直测 + `ScriptedSourceApi` 内联 JSON；不联网）。至少覆盖：解码（UTF-8 / 带 BOM / GBK / 无 charset）、`list` 缺失 vs 非数组、主契约空结果回退旧契约的独立超时、缓存键含规则标识与 `invalidateRule`、默认源 `hasDetail` 选择、精确匹配跨源标题、详情回退与校验、`集名$url` 非 http(s) 丢弃、集名清洗与自动命名、`/share/` 可播地址保留、`defaultLineIndex`、详情封面候选回退顺序。
+- 真实脏源夹具与整体测试方案另见新票「定稿 CMS 源处理测试方案与回归夹具」。
+
+## 5. 遗留问题（不在本规格）
+
+- G6 续播只校验线路/集下标、不比对名称 → 属播放器/用户数据层，另票处理。
+- G11 `searching` 状态直到后续页才置 false → 搜索进度状态，不在 CMS 源处理语义内。
+- G16 聚合键不含类型（同名同年不同片合并）→ 另行评估。
+- `ac=videolist` 之外的源协议、源健康检查/自动体检（fog 等 #61 选源策略）、`/share/` 页解析与 WebView/外部播放器（范围外）。
+- G2/G3/G13/G14 随 #57/#59 规则模型与 `RuleStore` 落地自然消失（无配置 URL、无 `cache_time`、无 `PlaySource.detail`、身份键改规则标识）。

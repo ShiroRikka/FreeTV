@@ -1,5 +1,7 @@
 # 搜索借鉴 MoonTVPlus：多页合并、成功页缓存、无年份聚合与封面回退
 
+> **Superseded by [ADR-0005](0005-cms-source-handling-spec.md)（2026-12-19，决策票 #60）**：CMS 源处理规格收拢为 `docs/specs/cms-source-handling.md`，本 ADR 的决策被其覆盖。
+
 用户反馈搜索结果常没有封面、不少源不返回影片。对照 MoonTVPlus 源码（`src/lib/downstream.ts`、`src/app/api/image-proxy/route.ts`、`src/components/SearchPageClient.tsx`、`src/components/ProxyImage.tsx`）并实测推荐配置的 28 个源后确认：MoonTVPlus 的 CMS 搜索请求构造（`ac=videolist&wd=`、Chrome UA、8 秒单页超时）与 FreeTV 现有实现基本一致，封面同样只来自 `vod_pic`，没有另接豆瓣/TMDB；其分集仅认 `.m3u8` 反而比 FreeTV 更严，且失败源被静默当成空结果。多数源不返回影片源于源清单/网络不可达（实测 28 源中仅 8 个返回匹配结果，16 个网络层不可达，3 个非 JSON/403，1 个忽略关键词）以及部分图床在当前网络 TLS 不可达，不是搜索协议差异。
 
 因此不做整套照搬，只移植有实测收益且不与现有失败可见性、分集解析和术语冲突的部分：每源最多抓 3 页并按页码去重合并、成功页结果内存缓存 10 分钟、无年份条目并入有年份卡片、封面多候选回退并延迟重试，以及区分空结果源与疑似搜索不可用源。
