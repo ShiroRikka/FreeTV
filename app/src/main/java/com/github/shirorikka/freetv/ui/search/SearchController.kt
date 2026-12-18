@@ -57,6 +57,30 @@ data class SearchUiState(
     val failedSources: List<SourceSearchResult>
         get() = aggregate?.failedGroups.orEmpty()
 
+    /** 成功返回（非失败）但没有任何可播影片的源（"返回 0 条"，见 ADR-0004）。 */
+    val emptyResultSources: List<SourceSearchResult>
+        get() = aggregate?.groups
+            ?.filter { !it.failed && it.movies.isEmpty() }
+            .orEmpty()
+
+    /**
+     * 疑似搜索不可用源（ADR-0004）：成功返回非空影片列表，但整页没有任何影片的规整片名
+     * 包含规整关键词（例如忽略 `wd` 的采集站）。不算失败，结果仍展示，仅用于提示。
+     */
+    val suspectedSearchUnavailableSources: List<SourceSearchResult>
+        get() {
+            val normalizedQuery = SearchAggregation.normalizeTitle(keyword)
+            if (normalizedQuery.isEmpty()) return emptyList()
+            return aggregate?.groups
+                ?.filter { group ->
+                    !group.failed && group.movies.isNotEmpty() &&
+                        group.movies.none { movie ->
+                            SearchAggregation.normalizeTitle(movie.title).contains(normalizedQuery)
+                        }
+                }
+                .orEmpty()
+        }
+
     /**
      * 跨源聚合后的海报卡片网格数据（issue #22）：同片多源合并为一张；
      * 选中 [sourceFilter] 时只保留含该源结果的卡片（卡片内容仍为完整合并结果）。

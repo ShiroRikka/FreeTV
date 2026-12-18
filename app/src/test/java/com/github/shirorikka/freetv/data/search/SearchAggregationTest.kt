@@ -158,7 +158,7 @@ class SearchAggregationTest {
     }
 
     @Test
-    fun differentKeysStaySeparateAndYearMissingGroupsByTitleOnly() {
+    fun yearlessEntryMergesIntoYearCardOfSameTitleAndDifferentYearsStaySeparate() {
         val cards = SearchAggregation.aggregate(
             groups = listOf(
                 ok(
@@ -170,22 +170,100 @@ class SearchAggregationTest {
                 ok(
                     sourceB,
                     movie(title = " movie ", year = "2024", vodId = "b1"),
+                    movie(title = "其他片", year = null, vodId = "b2"),
                 ),
             ),
             sourceOrder = configuredOrder,
         )
 
-        // “电影”无年份与“电影”2024 不合并；跨源大小写/全角不同的 movie 2024 合并为一张
+        // “电影”无年份条目与“电影”2024 同源，并列集数优先有年份条目，不额外成卡；
+        // “其他片”没有任何年份条目，单独成无年份卡
         assertEquals(3, cards.size)
-        assertEquals(
-            listOf("电影", "电影", "ＭＯＶＩＥ"),
-            cards.map { it.title },
-        )
-        assertEquals(listOf(null, "2024", "2024"), cards.map { it.year })
-        assertEquals(listOf(1, 1, 2), cards.map { it.sourceCount })
+        assertEquals(listOf("电影", "ＭＯＶＩＥ", "其他片"), cards.map { it.title })
+        assertEquals(listOf("2024", "2024", null), cards.map { it.year })
+        assertEquals(listOf(1, 2, 1), cards.map { it.sourceCount })
+        assertEquals("a2", cards[0].sources.single().movie.vodId)
         assertEquals(
             SearchAggregation.aggregationKey("movie", "2024"),
-            cards.last().key,
+            cards[1].key,
+        )
+    }
+
+    @Test
+    fun yearlessEntryFromAnotherSourceJoinsYearCardsAndIsDuplicatedAcrossYears() {
+        val cards = SearchAggregation.aggregate(
+            groups = listOf(
+                ok(
+                    sourceA,
+                    movie(title = "影片", year = "2024", episodeCount = 10, vodId = "a24"),
+                    movie(title = "影片", year = "2025", episodeCount = 12, vodId = "a25"),
+                ),
+                ok(
+                    sourceB,
+                    movie(title = "影片", year = null, episodeCount = 8, remarks = "无年份源", vodId = "b0"),
+                ),
+            ),
+            sourceOrder = configuredOrder,
+        )
+
+        // 无年份条目并入每一张有年份卡，并补齐备注
+        assertEquals(
+            listOf("2024", "2025"),
+            cards.map { it.year },
+        )
+        assertEquals(listOf(10, 12), cards.map { it.episodeCount })
+        cards.forEach { card ->
+            assertEquals(2, card.sourceCount)
+            assertEquals(listOf(sourceA, sourceB), card.sources.map { it.source })
+            assertEquals("无年份源", card.remarks)
+        }
+        // 卡片按源配置顺序合并字段：A 有年份条目优先
+        assertEquals(listOf("2024", "2025"), cards.map { it.sources.first().movie.year })
+    }
+
+    @Test
+    fun yearlessSourceCollidingWithYearEntryKeepsHigherEpisodeCount() {
+        val cards = SearchAggregation.aggregate(
+            groups = listOf(
+                ok(sourceA, movie(title = "影片", year = "2024", episodeCount = 5, vodId = "a-year")),
+                ok(sourceB, movie(title = "影片", year = null, episodeCount = 20, vodId = "b-yearless")),
+                // 同源 B 同时给出年份条目且集数更高：同卡该源只留一条
+                ok(sourceB, movie(title = "影片", year = "2024", episodeCount = 30, vodId = "b-year")),
+            ),
+            sourceOrder = configuredOrder,
+        )
+
+        val card = cards.single()
+        assertEquals(2, card.sourceCount)
+        assertEquals(listOf(sourceA, sourceB), card.sources.map { it.source })
+        assertEquals("b-year", card.sources[1].movie.vodId)
+        assertEquals(30, card.episodeCount)
+    }
+
+    @Test
+    fun posterCandidatesListDistinctNonBlankPostersInConfiguredOrder() {
+        val card = SearchAggregation.aggregate(
+            groups = listOf(
+                ok(
+                    sourceA,
+                    movie(title = "影片", year = "2024", posterUrl = "https://a.example/p.jpg", vodId = "a1"),
+                ),
+                ok(
+                    sourceB,
+                    movie(title = "影片", year = "2024", posterUrl = "https://b.example/p.jpg", vodId = "b1"),
+                ),
+                ok(
+                    sourceC,
+                    movie(title = "影片", year = "2024", posterUrl = "  ", vodId = "c1"),
+                ),
+            ),
+            sourceOrder = configuredOrder,
+        ).single()
+
+        assertEquals("https://a.example/p.jpg", card.posterUrl)
+        assertEquals(
+            listOf("https://a.example/p.jpg", "https://b.example/p.jpg"),
+            card.posterCandidates,
         )
     }
 

@@ -46,12 +46,13 @@ data class MovieOpenTarget(
 
 /**
  * 跨源聚合后的一张影片卡片（issue #22）：同一部影片（规整片名 + 年份相同）
- * 的多个源结果合并为一张卡片。
+ * 的多个源结果合并为一张卡片；无年份条目会并入同规整片名的每张有年份卡片
+ * （没有有年份子卡时单独成无年份卡，见 ADR-0004）。
  *
  * @param key 聚合键（见 [SearchAggregation.aggregationKey]）。
  * @param title 规整片名中首个非空条目的展示片名（去首尾空白）。
- * @param posterUrl 首个非空封面（按配置顺序）。
- * @param year 首个非空年份（按配置顺序）。
+ * @param posterUrl 首个非空封面（按配置顺序），也是 [posterCandidates] 的首项。
+ * @param year 首个非空年份（按配置顺序）；无年份卡与独立无年份卡为 null。
  * @param remarks 首个非空备注（按配置顺序）。
  * @param episodeCount 各源中的最大集数。
  * @param sources 参与聚合的源条目，按播放源配置顺序排列，每源最多一条。
@@ -80,6 +81,13 @@ data class AggregatedMovie(
 
     /** 默认源的播放源。 */
     val defaultSource: PlaySource get() = defaultEntry.source
+
+    /**
+     * 封面候选（ADR-0004）：参与本卡片各源的非空 `posterUrl` 去重后按配置顺序排列；
+     * 首个与 [posterUrl] 相同，加载失败时 PosterImage 依次回退。
+     */
+    val posterCandidates: List<String>
+        get() = sources.mapNotNull { it.movie.posterUrl?.takeIf(String::isNotBlank) }.distinct()
 
     /**
      * 当前过滤下点击卡片打开的条目：过滤到某源且本卡片含该源结果时用该源条目，
@@ -155,8 +163,12 @@ object SearchAggregation {
      * - 失败源不参与聚合；
      * - 按 [sourceOrder]（播放源配置顺序）排列源，保证字段合并优先级与默认源并列
      *   判定不受各源返回先后影响；不在 [sourceOrder] 中的源排在最后并保持原顺序；
-     * - 同片多源合并为一张卡片，同一源对同一聚合键的重复条目只保留集数较多的一条；
-     * - 卡片按聚合键首次出现的顺序输出；
+     * - 先按规整片名归桶，再按规整年份分子卡；同一源对同一（规整片名，年份）的重复条目
+     *   只保留集数较多的一条（并列保留先出现者）；
+     * - 无年份条目（ADR-0004）：同规整片名存在有年份子卡时并入每一张有年份子卡
+     *   （同源冲突取集数较多者，并列优先有年份条目）；没有任何有年份子卡时单独成一张
+     *   无年份卡；
+     * - 卡片按首次出现顺序输出（有年份卡按该年份首次出现，无年份卡按无年份条目首次出现）；
      * - [sourceFilter] 非 null 时只保留包含该源结果的卡片（卡片内容仍为完整合并结果）。
      */
     fun aggregate(
@@ -169,23 +181,58 @@ object SearchAggregation {
             .filter { !it.failed }
             .sortedBy { orderIndex[it.source] ?: Int.MAX_VALUE }
 
-        val entriesByKey = LinkedHashMap<String, MutableList<AggregatedSource>>()
+        val buckets = LinkedHashMap<String, TitleBucket>()
+        var sequence = 0
         orderedGroups.forEach { group ->
+            val sourceOrderIndex = orderIndex[group.source] ?: Int.MAX_VALUE
             group.movies.forEach { movie ->
-                if (normalizeTitle(movie.title).isEmpty()) return@forEach
-                val key = aggregationKey(movie.title, movie.year)
-                val entries = entriesByKey.getOrPut(key) { mutableListOf() }
-                val existingIndex = entries.indexOfFirst { it.source == group.source }
-                when {
-                    existingIndex < 0 -> entries += AggregatedSource(group.source, movie)
-                    movie.episodeCount > entries[existingIndex].movie.episodeCount ->
-                        entries[existingIndex] = AggregatedSource(group.source, movie)
-                }
+                val normalizedTitle = normalizeTitle(movie.title)
+                if (normalizedTitle.isEmpty()) return@forEach
+                val bucket = buckets.getOrPut(normalizedTitle) { TitleBucket() }
+                val entry = BucketEntry(
+                    source = group.source,
+                    movie = movie,
+                    sourceOrderIndex = sourceOrderIndex,
+                    sequence = sequence,
+                )
+                val year = normalizeYear(movie.year)
+                if (year == null) bucket.addYearless(entry) else bucket.addYear(year, entry)
+                sequence++
             }
         }
 
-        return entriesByKey
-            .map { (key, entries) -> merge(key, entries) }
+        val cards = mutableListOf<Pair<Int, AggregatedMovie>>()
+        buckets.forEach { (normalizedTitle, bucket) ->
+            if (bucket.byYear.isNotEmpty()) {
+                bucket.byYear.forEach { (year, bySource) ->
+                    val merged = LinkedHashMap(bySource)
+                    var firstSequence = bucket.yearFirstSequence.getValue(year)
+                    bucket.yearless.forEach { (source, entry) ->
+                        val existing = merged[source]
+                        if (existing == null) {
+                            merged[source] = entry
+                            firstSequence = minOf(firstSequence, entry.sequence)
+                        } else if (entry.movie.episodeCount > existing.movie.episodeCount) {
+                            merged[source] = entry
+                        }
+                    }
+                    val entries = merged.values
+                        .sortedWith(compareBy({ it.sourceOrderIndex }, { it.sequence }))
+                        .map { AggregatedSource(it.source, it.movie) }
+                    val key = aggregationKey(normalizedTitle, year)
+                    cards += firstSequence to merge(key, entries)
+                }
+            } else {
+                val entries = bucket.yearless.values
+                    .sortedWith(compareBy({ it.sourceOrderIndex }, { it.sequence }))
+                    .map { AggregatedSource(it.source, it.movie) }
+                cards += bucket.yearlessFirstSequence to merge(normalizedTitle, entries)
+            }
+        }
+
+        return cards
+            .sortedBy { it.first }
+            .map { it.second }
             .filter { card -> sourceFilter == null || card.sources.any { it.source == sourceFilter } }
     }
 
@@ -204,6 +251,38 @@ object SearchAggregation {
             sources = sources,
         )
     }
+
+    /** 规整片名下的聚合桶：按年份分组条目（同源先去重）与无年份条目。 */
+    private class TitleBucket {
+        val byYear = LinkedHashMap<String, LinkedHashMap<PlaySource, BucketEntry>>()
+        val yearFirstSequence = HashMap<String, Int>()
+        val yearless = LinkedHashMap<PlaySource, BucketEntry>()
+        var yearlessFirstSequence = Int.MAX_VALUE
+
+        fun addYear(year: String, entry: BucketEntry) {
+            val bySource = byYear.getOrPut(year) { LinkedHashMap() }
+            val existing = bySource[entry.source]
+            if (existing == null || entry.movie.episodeCount > existing.movie.episodeCount) {
+                bySource[entry.source] = entry
+            }
+            yearFirstSequence.merge(year, entry.sequence, ::minOf)
+        }
+
+        fun addYearless(entry: BucketEntry) {
+            val existing = yearless[entry.source]
+            if (existing == null || entry.movie.episodeCount > existing.movie.episodeCount) {
+                yearless[entry.source] = entry
+            }
+            yearlessFirstSequence = minOf(yearlessFirstSequence, entry.sequence)
+        }
+    }
+
+    private data class BucketEntry(
+        val source: PlaySource,
+        val movie: SearchMovie,
+        val sourceOrderIndex: Int,
+        val sequence: Int,
+    )
 
     /** 全角 ASCII（U+FF01..U+FF5E）与全角空格（U+3000）转对应半角字符。 */
     private fun toHalfWidth(ch: Char): Char = when {

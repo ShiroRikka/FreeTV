@@ -71,8 +71,9 @@ data class SourceSearchResult(
  * 一次搜索的聚合快照（见 GLOSSARY.md「搜索结果」）：
  * 对全部播放源并发查询，随各源返回逐步更新。
  *
- * @param groups 已返回（成功或失败）的播放源结果，按返回先后排列。
- * @param completed 已返回的源数量。
+ * @param groups 已返回（成功或失败）的播放源结果，按首返回先后排列；后续页合并只原位
+ *   替换该源条目，不改变其他源顺序。
+ * @param completed 已返回第 1 页（成功或失败）的播放源数量；后续页增量合并不改变该值。
  * @param total 本次查询的源总数。
  */
 data class SearchAggregate(
@@ -80,7 +81,7 @@ data class SearchAggregate(
     val completed: Int,
     val total: Int,
 ) {
-    /** 全部源已返回（成功或失败）。 */
+    /** 全部源第 1 页已返回（成功或失败）；部分源的后续页可能仍在合入。 */
     val finished: Boolean get() = completed >= total
 
     /** 本次查询失败的源结果（用于"失败 N"汇总面板）。 */

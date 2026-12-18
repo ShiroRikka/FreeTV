@@ -723,6 +723,8 @@ private fun ColumnScope.SearchBody(
 
         else -> {
             val failed = state.failedSources
+            val emptyResultSources = state.emptyResultSources
+            val suspectedSources = state.suspectedSearchUnavailableSources
             // 源过滤条只为有结果的源提供入口，按播放源配置顺序排列（失败源在失败面板中展示）
             val sourceOrder = state.sources.withIndex().associate { (index, source) -> source to index }
             val succeededWithMovies = aggregate.groups
@@ -741,7 +743,7 @@ private fun ColumnScope.SearchBody(
                     EmptySearchHint(R.string.search_all_failed)
                 }
 
-                // 没有任何成功源返回影片（可能同时有失败源）
+                // 没有任何成功源返回影片（可能同时有失败源、空结果源或疑似搜索不可用源）
                 succeededWithMovies.isEmpty() -> {
                     if (failed.isNotEmpty()) {
                         FailedSourcesSection(
@@ -752,6 +754,10 @@ private fun ColumnScope.SearchBody(
                             onRetry = onRetrySource,
                         )
                     }
+                    SourceResultStatusSummary(
+                        emptyResultSources = emptyResultSources,
+                        suspectedSources = suspectedSources,
+                    )
                     EmptySearchHint(R.string.search_no_results)
                 }
 
@@ -785,6 +791,14 @@ private fun ColumnScope.SearchBody(
                                 selected = state.sourceFilter,
                                 onSelect = onSelectSource,
                             )
+                        }
+                        if (emptyResultSources.isNotEmpty() || suspectedSources.isNotEmpty()) {
+                            item(key = "source-status", span = { GridItemSpan(maxLineSpan) }) {
+                                SourceResultStatusSummary(
+                                    emptyResultSources = emptyResultSources,
+                                    suspectedSources = suspectedSources,
+                                )
+                            }
                         }
                         if (cards.isEmpty()) {
                             // 过滤到了无结果的源，或精确匹配过滤掉了全部聚合条目：给出明确提示而非空白
@@ -914,6 +928,43 @@ private fun FailedSourceRow(
     }
 }
 
+/**
+ * 非失败源的结果状态摘要（ADR-0004）：区分“成功但返回 0 条”的源与
+ * “返回了非空列表但整页 0 条命中关键词（疑似搜索不可用）”的源，避免看起来都像没结果。
+ */
+@Composable
+private fun SourceResultStatusSummary(
+    emptyResultSources: List<SourceSearchResult>,
+    suspectedSources: List<SourceSearchResult>,
+) {
+    if (emptyResultSources.isEmpty() && suspectedSources.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (emptyResultSources.isNotEmpty()) {
+            Text(
+                text = stringResource(
+                    R.string.search_empty_result_sources,
+                    emptyResultSources.joinToString("、") { it.source.name },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (suspectedSources.isNotEmpty()) {
+            Text(
+                text = stringResource(
+                    R.string.search_suspected_unavailable_sources,
+                    suspectedSources.joinToString("、") { it.source.name },
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
 private fun SourceFailureReason.labelRes(): Int = when (this) {
     SourceFailureReason.Timeout -> R.string.search_failure_timeout
     SourceFailureReason.HttpError -> R.string.search_failure_http
@@ -950,7 +1001,7 @@ private fun SourceFilterRow(
 }
 
 /**
- * 聚合影片海报卡片：2:3 封面（缺失/加载失败显示占位图）、右上角“N 个源”角标、
+ * 聚合影片海报卡片：2:3 封面（缺失/失败按卡片多源海报回退后显示占位图，ADR-0004）、右上角“N 个源”角标、
  * 片名、年份/备注（均缺失时隐藏）与最大集数。当前打开条目缺少影片 ID 时禁用点击
  * 并提示（见 issue #20）。左下角为收藏切换按钮（issue #29）：实心暖红爱心表示
  * 已收藏，空心表示未收藏；按钮自身消费点击，不会误触卡片进入详情。
@@ -978,7 +1029,11 @@ private fun AggregatedMovieCard(
                     .aspectRatio(2f / 3f)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                PosterImage(posterUrl = card.posterUrl, title = card.title)
+                PosterImage(
+                    posterUrl = card.posterUrl,
+                    title = card.title,
+                    fallbackPosterUrls = card.posterCandidates,
+                )
                 SourceCountBadge(
                     count = card.sourceCount,
                     modifier = Modifier

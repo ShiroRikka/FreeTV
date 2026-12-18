@@ -29,6 +29,7 @@ class ImageRequestHeadersTest {
         )
 
         assertEquals(CmsUrls.BROWSER_USER_AGENT, decorated.header("User-Agent"))
+        assertEquals(ImageRequestHeaders.IMAGE_ACCEPT, decorated.header("Accept"))
         assertNull(decorated.header("Referer"))
     }
 
@@ -39,6 +40,7 @@ class ImageRequestHeadersTest {
 
             assertEquals(url, "https://movie.douban.com/", decorated.header("Referer"))
             assertEquals(CmsUrls.BROWSER_USER_AGENT, decorated.header("User-Agent"))
+            assertEquals(ImageRequestHeaders.IMAGE_ACCEPT, decorated.header("Accept"))
         }
     }
 
@@ -79,7 +81,9 @@ class ImageRequestHeadersTest {
         assertEquals(2, captured.size)
         assertEquals("https://movie.douban.com/", captured[0].header("Referer"))
         assertEquals(CmsUrls.BROWSER_USER_AGENT, captured[0].header("User-Agent"))
+        assertEquals(ImageRequestHeaders.IMAGE_ACCEPT, captured[0].header("Accept"))
         assertNull(captured[1].header("Referer"))
         assertEquals(CmsUrls.BROWSER_USER_AGENT, captured[1].header("User-Agent"))
+        assertEquals(ImageRequestHeaders.IMAGE_ACCEPT, captured[1].header("Accept"))
     }
 }
