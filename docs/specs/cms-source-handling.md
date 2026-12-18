@@ -190,8 +190,9 @@
 
 ## 4. 测试要求
 
-- 每个变更点配 JVM 单测（纯函数直测 + `ScriptedSourceApi` 内联 JSON；不联网）。至少覆盖：解码（UTF-8 / 带 BOM / GBK / 无 charset）、`list` 缺失 vs 非数组、主契约空结果回退旧契约的独立超时、缓存键含规则标识与 `invalidateRule`、默认源 `hasDetail` 选择、精确匹配跨源标题、详情回退与校验、`集名$url` 非 http(s) 丢弃、集名清洗与自动命名、`/share/` 可播地址保留、`defaultLineIndex`、详情封面候选回退顺序。
-- 真实脏源夹具与整体测试方案另见新票「定稿 CMS 源处理测试方案与回归夹具」。
+- 测试方案、分层矩阵与回归夹具约定见 `docs/specs/cms-testing.md`（决策票 #64）。
+- **硬约束**：§3 的每个变更点至少配一个 JVM 单测（纯函数直测 + `ScriptedSourceApi`；不联网、不写仪器测试、不加新测试依赖、无真实时钟）。至少覆盖：解码（UTF-8 / 带 BOM / GBK / 无 charset）、`list` 缺失 vs 非数组、主契约空结果回退旧契约的独立超时、缓存键含规则标识与 `invalidateRule`、`hasDetail` 筛选后的默认源选择、精确匹配跨源标题、详情回退与校验、`集名$url` 非 http(s) 丢弃、集名清洗与自动命名、`/share/` 可播地址保留、`defaultLineIndex`、详情封面候选回退顺序。
+- 真实脏响应夹具放 `app/src/test/resources/cms/`（全合成、脱敏、UTF-8 文本），表驱动回归见 `CmsDirtyFixtureRegressionTest`。
 
 ## 5. 遗留问题（不在本规格）
 
