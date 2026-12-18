@@ -2,9 +2,11 @@ package com.github.shirorikka.takanashi.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.github.shirorikka.takanashi.R
 import com.github.shirorikka.takanashi.data.user.ThemeMode
 import com.github.shirorikka.takanashi.ui.theme.TakanashiTypeTokens as T
 
@@ -12,7 +14,10 @@ import com.github.shirorikka.takanashi.ui.theme.TakanashiTypeTokens as T
  * 默认内置 Mi Sans（Regular + SemiBold 两档；此处以品牌字体族别名提供，
  * 开启「使用系统字体」时切回平台默认字体族）。
  */
-val MiSansFontFamily: FontFamily = FontFamily.Default
+val MiSansFontFamily: FontFamily = FontFamily(
+    Font(R.font.misans_regular, FontWeight.Normal),
+    Font(R.font.misans_semibold, FontWeight.SemiBold),
+)
 val SystemFontFamily: FontFamily = FontFamily.Default
 
 fun fontFamilyFor(useSystemFont: Boolean): FontFamily =
