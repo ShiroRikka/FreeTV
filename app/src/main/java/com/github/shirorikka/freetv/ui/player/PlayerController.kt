@@ -755,7 +755,8 @@ class PlayerController(
      */
     private fun loadCurrent(reload: Boolean = false) {
         val target = player ?: return
-        val url = _state.value.currentEpisode?.url
+        val rawUrl = _state.value.currentEpisode?.url
+        val url = rawUrl?.let(PlaybackUrls::resolve)
         if (url == null) {
             target.stop()
             lastMediaUrl = null
@@ -783,7 +784,10 @@ class PlayerController(
      * （[com.github.shirorikka.freetv.ui.cast.CastUiState.needsRecast]）。
      */
     private fun notifyCastMedia() {
-        castController.onMediaChanged(_state.value.currentEpisode?.url, castTitle())
+        castController.onMediaChanged(
+            _state.value.currentEpisode?.url?.let(PlaybackUrls::resolve),
+            castTitle(),
+        )
     }
 
     /** 电视上显示的媒体名：集名 + 线路名，便于在电视端区分线路。 */

@@ -97,6 +97,29 @@ class PlayerControllerTest {
     )
 
     @Test
+    fun playPageEpisodeUrlGetsIndexM3u8FallbackForPlayerAndCast() = runTest {
+        val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+        val cast = castController(scope)
+        val controller = PlayerController(
+            castController = cast,
+            userDataStore = InMemoryUserDataStore(),
+            scope = scope,
+        )
+        val fake = FakePlayer()
+        controller.attach(fake.player)
+        val line = PlayLine(
+            name = "jinyingyun",
+            episodes = listOf(Episode("\u7b2c01\u96c6", "https://hd.kuktxu.com/play/bW6jL74a")),
+        )
+
+        controller.start(listOf(line), 0, 0)
+
+        val expected = "https://hd.kuktxu.com/play/bW6jL74a/index.m3u8"
+        assertEquals(expected, fake.mediaUrls.last())
+        assertEquals(expected, cast.state.value.mediaUrl)
+    }
+
+    @Test
     fun startLoadsPersistedSpeedPreference() = runTest {
         val store = InMemoryUserDataStore(UserData(playerSpeed = 1.5f))
         val controller = controller(store, CoroutineScope(UnconfinedTestDispatcher(testScheduler)))

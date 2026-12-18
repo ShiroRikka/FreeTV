@@ -1,6 +1,8 @@
 package com.github.shirorikka.freetv.data.source
 
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -10,6 +12,10 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.system.measureTimeMillis
 
 /**
  * [OkHttpSourceApi] 的请求头规格测试：采集站要求显式桌面浏览器 UA 与
@@ -72,5 +78,40 @@ class OkHttpSourceApiTest {
 
         assertEquals(403, failure.code)
         assertEquals(url, failure.url)
+    }
+
+    /**
+     * 阻塞式 OkHttp execute 不响应协程取消，会让单源 8 秒超时失效、慢源拖住整轮搜索。
+     * 取消 fetch 必须同步取消底层 Call，使 withTimeout 在超时点立即向上抛超时。
+     */
+    @Test
+    fun timeoutCancelsInFlightRequestPromptly() = runBlocking {
+        val started = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                started.countDown()
+                try {
+                    while (!chain.call().isCanceled()) {
+                        Thread.sleep(10)
+                    }
+                    throw IOException("Canceled")
+                } finally {
+                    finished.countDown()
+                }
+            }
+            .build()
+        val url = "https://api.example.com/api.php/provide/vod?ac=videolist&wd=x&pg=1"
+        val elapsed = measureTimeMillis {
+            assertThrows(TimeoutCancellationException::class.java) {
+                runBlocking {
+                    withTimeout(150) { OkHttpSourceApi(client).fetch(url) }
+                }
+            }
+        }
+
+        assertEquals(true, started.await(2, TimeUnit.SECONDS))
+        assertEquals(true, finished.await(2, TimeUnit.SECONDS))
+        assertEquals(true, elapsed < 2_000)
     }
 }

@@ -398,7 +398,7 @@ private fun ContinueWatchingCard(
 ) {
     Surface(
         modifier = Modifier
-            .width(112.dp)
+            .width(156.dp)
             .clip(MaterialTheme.shapes.medium)
             .clickable(enabled = !busy, onClick = onClick),
         shape = MaterialTheme.shapes.medium,
