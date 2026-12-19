@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Takanashi 播放页控制层视觉原型 · #79</title>
+<style>
+:root{
+  --font-app:"MiSans","Mi Sans","MiSans VF","Noto Sans SC","HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:ui-monospace,"SFMono-Regular","Cascadia Code",Consolas,monospace;
+
+  /* Takanashi 深色方案（种子 #22C55E，按 ui/theme/Palette.kt 的 dark() 派生） */
+  --seed:#22C55E;
+  --primary:#64D68E; --onPrimary:#051D0E;
+  --primaryContainer:#0F582A; --onPrimaryContainer:#D2F3DE;
+  --tertiary:#7ADC9E; --tertiaryContainer:#0D4E25; --onTertiaryContainer:#D7F4E2;
+  --error:#FFB4AB; --onError:#690005; --errorContainer:#93000A; --onErrorContainer:#FFDAD6;
+  --surface:#020F07; --onSurface:#E0E4DC;
+  --surfaceVariant:#083117; --onSurfaceVariant:#C1C9BE;
+  --surfaceContainerLowest:#010904; --surfaceContainerLow:#031309;
+  --surfaceContainer:#04190C; --surfaceContainerHigh:#062310; --surfaceContainerHighest:#072B14;
+  --outline:#85DFA6; --outlineVariant:#0A3B1C;
+
+  /* 播放页专用：视频上的主色（= 深色 primary） */
+  --accent:#64D68E;
+
+  /* 控制层 token（dp = px） */
+  --kbtn:34px; --kslot:42px; --icon:20px; --icon-sm:18px; --icon-xs:15px;
+  --row-h:34px; --seek-slot:14px; --seek-gap:7px;
+  --top-scrim:140px; --bot-scrim:200px; --bot-scrim-portrait-fs:360px;
+  --track-idle:3.5px; --track-drag:5px; --thumb:14px;
+  --center-inline:56px; --center-fs:72px;
+  --panel-corner:28px; --popup-corner:20px; --cell-corner:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:#0b0c10;color:#d7dae0;font-family:var(--font-app);-webkit-font-smoothing:antialiased}
+.ic{width:20px;height:20px;fill:currentColor;flex:none;display:block}
+.ic.sm{width:18px;height:18px}
+.ic.xs{width:15px;height:15px}
+.ic.lg{width:26px;height:26px}
+
+/* ── 页面外壳 ───────────────────────────────────────── */
+.topbar{position:sticky;top:0;z-index:50;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:10px 24px;background:rgba(12,13,18,.94);backdrop-filter:blur(12px);border-bottom:1px solid rgba(255,255,255,.08)}
+.brand{display:flex;align-items:center;gap:10px;margin-right:6px}
+.brand .logo{width:34px;height:34px;border-radius:12px;background:linear-gradient(135deg,#34d399,#22c55e);display:grid;place-items:center;color:#04130a;font-weight:800;font-size:15px}
+.brand b{font-size:14px;color:#fff;display:block;line-height:1.3}
+.brand span{font-size:11px;color:#8b93a1;display:block}
+.tbtn{appearance:none;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#e8eaee;height:30px;padding:0 12px;border-radius:10px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.tbtn.active{background:#e8f7ee;color:#0b2415;border-color:transparent;font-weight:700}
+.tbtn:hover{border-color:rgba(255,255,255,.32)}
+.intro{max-width:1240px;margin:0 auto;padding:30px 24px 4px}
+.intro h1{font-size:26px;margin:0 0 10px;color:#fff;letter-spacing:.2px}
+.intro p{font-size:13.5px;line-height:1.75;color:#9aa3b2;margin:0 0 8px;max-width:1000px}
+.intro a{color:#7fdc9b}
+.intro .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.intro .meta span{font-size:11.5px;padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.06);color:#aab2c0;border:1px solid rgba(255,255,255,.07)}
+.sec{max-width:1240px;margin:0 auto;padding:26px 24px 0}
+.sec > h2{font-size:17px;color:#fff;margin:0 0 4px;letter-spacing:.2px}
+.sec > p{font-size:12.5px;line-height:1.7;color:#8b93a1;margin:0 0 14px;max-width:980px}
+.gallery{display:flex;flex-wrap:wrap;gap:28px 26px;padding:18px 24px 6px;justify-content:center;align-items:flex-start;max-width:1780px;margin:0 auto}
+.case{width:390px}
+.case.wide{width:844px;max-width:100%}
+.case-head{margin-bottom:10px}
+.case-head h3{font-size:14px;margin:0 0 4px;color:#f2f4f8;font-weight:700}
+.case-head p{font-size:12px;line-height:1.65;color:#8b93a1;margin:0}
+.case-head .tag{display:inline-block;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:8px;background:rgba(255,255,255,.08);color:#aab2c0;margin-right:6px}
+.case-head .tag.rec{background:#12351f;color:#7fdc9b}
+.case-head .tag.alt{background:#3a2d12;color:#e8c26a}
+
+/* ── 设备外框 ───────────────────────────────────────── */
+.dev{position:relative;overflow:hidden;background:#000;color:#fff;border-radius:34px;box-shadow:0 26px 60px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.08);flex:none}
+.dev.land{border-radius:26px}
+.dev *{scrollbar-width:none}
+.dev *::-webkit-scrollbar{display:none}
+.statusbar{position:absolute;top:0;left:0;right:0;height:30px;z-index:6;display:flex;align-items:center;justify-content:space-between;padding:0 22px;font-size:11px;font-weight:700;color:#fff;letter-spacing:.3px}
+.statusbar .dots{display:flex;gap:5px;align-items:center;opacity:.9}
+.stage{position:absolute;inset:0;overflow:hidden}
+.video{position:absolute;inset:0;background:
+  radial-gradient(ellipse at 62% 38%,rgba(255,255,255,.16),transparent 55%),
+  linear-gradient(160deg,#1d2a44 0%,#0d1626 55%,#05070d 100%)}
+.dev.port .video{inset:auto 0 auto 0;top:50%;transform:translateY(-50%);aspect-ratio:16/9}
+.video .badge{position:absolute;left:10px;bottom:8px;font-size:10px;font-weight:700;letter-spacing:1px;color:rgba(255,255,255,.5)}
+
+/* ── 控制层 ─────────────────────────────────────────── */
+.ctl{position:absolute;inset:0;color:#fff}
+.scrim{position:absolute;left:0;right:0;pointer-events:none}
+.scrim.top{top:0;height:var(--top-scrim);background:linear-gradient(180deg,rgba(0,0,0,.75) 0%,rgba(0,0,0,.10) 55%,transparent 100%)}
+.scrim.top.inline{background:linear-gradient(180deg,transparent 0%,rgba(0,0,0,.52) 20%,transparent 100%)}
+.scrim.bot{bottom:0;height:var(--bot-scrim);background:linear-gradient(180deg,transparent 0%,rgba(0,0,0,.10) 48%,rgba(0,0,0,.90) 100%)}
+.scrim.bot.pfs{height:var(--bot-scrim-portrait-fs)}
+
+.topbar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:0;padding:12px 4px;color:#fff}
+.topbar .titles{flex:1;min-width:0;margin:0 2px}
+.topbar .titles b{display:block;font-size:15px;font-weight:700;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.topbar .titles i{display:block;font-style:normal;font-size:11.5px;line-height:16px;color:rgba(255,255,255,.72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kslot{width:var(--kslot);height:var(--kbtn);display:grid;place-items:center;flex:none}
+.kslot .ic{width:var(--icon);height:var(--icon)}
+.kslot.sm .ic{width:var(--icon-sm);height:var(--icon-sm)}
+
+.botbar{position:absolute;left:0;right:0;bottom:0;padding:12px 10px;color:#fff}
+.seek{position:relative;height:var(--seek-slot);margin-bottom:var(--seek-gap);--th:var(--track-idle)}
+.seek.drag{--th:var(--track-drag)}
+.seek .track{position:absolute;left:0;right:0;bottom:0;height:var(--th);border-radius:calc(var(--th)/2);background:rgba(255,255,255,.24);overflow:hidden}
+.seek .track i{position:absolute;top:0;bottom:0;left:0}
+.seek .track .buf{background:rgba(255,255,255,.42)}
+.seek .track .played{background:var(--accent)}
+.seek .thumb{position:absolute;bottom:calc(var(--th)/2);width:var(--thumb);height:var(--thumb);transform:translate(-50%,50%);border-radius:50%;background:var(--accent)}
+.bubble{position:absolute;bottom:calc(100% + 6px);transform:translateX(-50%);background:rgba(0,0,0,.90);border-radius:12px;padding:6px 10px;text-align:center;white-space:nowrap;color:#fff}
+.bubble b{display:block;font-size:14px;font-weight:700;line-height:18px}
+.bubble i{display:block;font-style:normal;font-size:11px;line-height:14px;color:var(--accent)}
+.brow{display:flex;align-items:center;height:var(--row-h)}
+.brow .sp{flex:1}
+.brow .time{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:2px}
+.chip{height:30px;min-width:48px;padding:0 10px;border-radius:15px;background:rgba(255,255,255,.16);color:#fff;font-size:13px;font-weight:500;display:grid;place-items:center;flex:none}
+
+.ckey{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.38);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);display:grid;place-items:center;color:#fff}
+.ckey .ic{width:calc(var(--d)*.48);height:calc(var(--d)*.48)}
+.ckey .spin{position:absolute;right:-6px;top:-6px;width:20px;height:20px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#fff}
+.lockbtn{position:absolute;left:4px;top:50%;transform:translateY(-50%);width:var(--kbtn);height:var(--kbtn);border-radius:8px;background:rgba(0,0,0,.27);display:grid;place-items:center;color:#fff}
+.lockbtn .ic{width:var(--icon-xs);height:var(--icon-xs)}
+.persist{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.30)}
+.persist i{display:block;height:100%;background:var(--accent)}
+.hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.72);color:#fff;font-size:12px;padding:8px 14px;border-radius:16px;white-space:nowrap}
+
+/* ── 浮层 ───────────────────────────────────────────── */
+.mask{position:absolute;inset:0;background:rgba(0,0,0,.48);z-index:8}
+.sheet{position:absolute;left:0;right:0;bottom:0;z-index:9;max-height:70%;background:var(--surfaceContainerHigh);color:var(--onSurface);border-radius:var(--panel-corner) var(--panel-corner) 0 0;padding:10px 16px 18px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.sidebar{position:absolute;top:0;right:0;bottom:0;z-index:9;width:360px;max-width:50%;background:var(--surfaceContainerHigh);color:var(--onSurface);border-radius:var(--panel-corner) 0 0 var(--panel-corner);padding:16px 16px 18px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.handle{width:32px;height:4px;border-radius:2px;background:var(--outlineVariant);margin:0 auto;flex:none}
+.phead{display:flex;align-items:center;gap:8px;flex:none}
+.phead h4{margin:0;font-size:16px;font-weight:800;flex:1;letter-spacing:.2px}
+.phead .x{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:var(--onSurfaceVariant)}
+.phead .x .ic{width:18px;height:18px}
+.popup{position:absolute;z-index:9;min-width:132px;max-width:280px;background:var(--surfaceContainerHigh);color:var(--onSurface);border-radius:var(--popup-corner);padding:8px;box-shadow:0 0 0 1px rgba(255,255,255,.08)}
+.popup .pt{font-size:11.5px;color:var(--onSurfaceVariant);padding:4px 12px 6px}
+.pi{height:44px;display:flex;align-items:center;gap:10px;padding:0 12px;border-radius:12px;font-size:13px;color:var(--onSurface)}
+.pi .ic{width:18px;height:18px;color:var(--onSurfaceVariant)}
+.pi.sel{background:var(--primaryContainer);color:var(--onPrimaryContainer);font-weight:700}
+.pi.sel .ic{color:var(--onPrimaryContainer)}
+.pi .ck{margin-left:auto}
+.lbl{font-size:11.5px;font-weight:500;color:var(--onSurfaceVariant);margin:0 2px}
+.slider{display:flex;align-items:center;gap:10px}
+.slider .ic{width:18px;height:18px;color:var(--onSurfaceVariant)}
+.slider .bar{flex:1;height:4px;border-radius:2px;background:var(--surfaceContainerHighest);position:relative}
+.slider .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--primary)}
+.slider .bar b{position:absolute;top:50%;width:14px;height:14px;transform:translate(-50%,-50%);border-radius:50%;background:var(--primary)}
+.switch{width:44px;height:24px;border-radius:12px;background:var(--surfaceContainerHighest);position:relative;flex:none}
+.switch::after{content:"";position:absolute;top:4px;left:4px;width:16px;height:16px;border-radius:50%;background:var(--outline)}
+.switch.on{background:var(--primary)}
+.switch.on::after{left:24px;background:var(--onPrimary)}
+.opt{display:flex;align-items:center;gap:12px}
+.opt .otxt{flex:1;min-width:0}
+.opt .otxt b{display:block;font-size:13.5px;font-weight:600}
+.opt .otxt i{display:block;font-style:normal;font-size:11px;color:var(--onSurfaceVariant);margin-top:2px;line-height:1.5}
+.chips{display:flex;gap:8px;overflow:hidden}
+.pchip{height:32px;padding:0 14px;border-radius:16px;background:var(--surfaceContainerHighest);color:var(--onSurface);font-size:12.5px;font-weight:600;display:grid;place-items:center;white-space:nowrap;flex:none}
+.pchip.sel{background:var(--primary);color:var(--onPrimary);font-weight:700}
+.pchip.dis{opacity:.38}
+.epgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.ep{height:44px;border-radius:var(--cell-corner);background:var(--surfaceContainerHighest);color:var(--onSurface);display:grid;place-items:center;font-size:12.5px;font-weight:600}
+.ep.sel{background:var(--primary);color:var(--onPrimary);font-weight:700}
+.note{background:var(--surfaceContainerHighest);color:var(--onSurfaceVariant);border-radius:12px;padding:10px 12px;font-size:11.5px;line-height:1.6}
+.note.err{background:var(--errorContainer);color:var(--onErrorContainer)}
+.devrow{display:flex;align-items:center;gap:12px;background:var(--surfaceContainerHighest);border-radius:16px;padding:12px 14px}
+.devrow .ic{width:20px;height:20px;color:var(--onSurfaceVariant)}
+.devrow .dt{flex:1;min-width:0}
+.devrow .dt b{display:block;font-size:13.5px;font-weight:600}
+.devrow .dt i{display:block;font-style:normal;font-size:11px;color:var(--onSurfaceVariant);margin-top:2px}
+
+/* ── 覆盖层 ─────────────────────────────────────────── */
+.ovl{position:absolute;inset:0;z-index:10;background:rgba(0,0,0,.72);display:grid;place-items:center;padding:24px}
+.ocard{width:100%;max-width:340px;background:var(--surfaceContainerHigh);color:var(--onSurface);border-radius:var(--panel-corner);padding:20px 18px;text-align:center}
+.ocard .badge{width:52px;height:52px;border-radius:18px;margin:0 auto 12px;background:var(--errorContainer);color:var(--onErrorContainer);display:grid;place-items:center}
+.ocard .badge .ic{width:26px;height:26px}
+.ocard h4{margin:0 0 6px;font-size:16px;font-weight:800}
+.ocard p{margin:0 0 16px;font-size:12px;line-height:1.65;color:var(--onSurfaceVariant)}
+.ocard .btns{display:flex;flex-direction:column;gap:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 16px;border-radius:20px;border:0;font:inherit;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+.btn .ic{width:18px;height:18px}
+.btn.filled{background:var(--primary);color:var(--onPrimary)}
+.btn.tonal{background:var(--primaryContainer);color:var(--onPrimaryContainer)}
+.btn.text{background:transparent;color:var(--primary)}
+.btn.row2{flex:1}
+
+/* ── 尺寸标注 ───────────────────────────────────────── */
+.anno{position:absolute;z-index:20;font-size:10px;font-weight:700;font-family:var(--font-mono);color:#ffe08a;background:rgba(40,30,5,.86);border:1px dashed rgba(255,224,138,.6);border-radius:6px;padding:1px 5px;white-space:nowrap;display:none}
+body.spec .anno{display:block}
+body.spec .ctl .scrim{outline:1px dashed rgba(255,224,138,.45)}
+body.spec .kslot,body.spec .ckey,body.spec .lockbtn,body.spec .seek{outline:1px dashed rgba(255,224,138,.55)}
+
+/* ── 表格与决策 ─────────────────────────────────────── */
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px;margin:6px 0 4px}
+.tbl th,.tbl td{text-align:left;padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+.tbl th{color:#8b93a1;font-weight:600;font-size:11.5px;white-space:nowrap}
+.tbl td{color:#d7dae0;line-height:1.6}
+.tbl td .ic{width:18px;height:18px;display:inline-block;vertical-align:-4px;color:#e8eaee;margin-right:4px}
+.tbl code{font-family:var(--font-mono);font-size:11.5px;color:#7fdc9b}
+.decisions{display:grid;gap:12px;max-width:1240px;margin:0 auto;padding:14px 24px 60px}
+.dec{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:18px;padding:14px 16px}
+.dec h4{margin:0 0 6px;font-size:13.5px;color:#fff;display:flex;gap:8px;align-items:center}
+.dec h4 em{font-style:normal;font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:8px;background:#12351f;color:#7fdc9b}
+.dec p{margin:0 0 6px;font-size:12.5px;line-height:1.7;color:#b3bac7}
+.dec p b{color:#fff}
+.dec .opts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.dec .opt-pill{font-size:11.5px;padding:5px 10px;border-radius:10px;background:rgba(255,255,255,.06);color:#c9cfda;border:1px solid rgba(255,255,255,.08)}
+.dec .opt-pill.rec{background:#12351f;color:#7fdc9b;border-color:transparent}
+.foot{max-width:1240px;margin:0 auto;padding:0 24px 40px;font-size:11.5px;color:#6f7787;line-height:1.7}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-arrow_back" viewBox="0 -960 960 960"><path d="m313-440 196 196q12 12 11.5 28T508-188q-12 11-28 11.5T452-188L188-452q-6-6-8.5-13t-2.5-15q0-8 2.5-15t8.5-13l264-264q11-11 27.5-11t28.5 11q12 12 12 28.5T508-715L313-520h447q17 0 28.5 11.5T800-480q0 17-11.5 28.5T760-440H313Z"/></symbol>
+<symbol id="i-brightness_6" viewBox="0 -960 960 960"><path d="M346-160H240q-33 0-56.5-23.5T160-240v-106l-77-78q-11-12-17-26.5T60-480q0-15 6-29.5T83-536l77-78v-106q0-33 23.5-56.5T240-800h106l78-77q12-11 26.5-17t29.5-6q15 0 29.5 6t26.5 17l78 77h106q33 0 56.5 23.5T800-720v106l77 78q11 12 17 26.5t6 29.5q0 15-6 29.5T877-424l-77 78v106q0 33-23.5 56.5T720-160H614l-78 77q-12 11-26.5 17T480-60q-15 0-29.5-6T424-83l-78-77Zm134-120q83 0 141.5-58.5T680-480q0-83-58.5-141.5T480-680v400Z"/></symbol>
+<symbol id="i-cast" viewBox="0 -960 960 960"><path d="M880-240q0 33-23.5 56.5T800-160H633q-14 0-23.5-10.5T599-195q-6-95-43.5-177.5t-98-146.5q-60.5-64-141-105T143-676q-26-3-44.5-20.5T80-740q0-26 18.5-43t44.5-17h657q33 0 56.5 23.5T880-720v480Zm-560 80q-16 0-28-9.5T277-195q-11-63-56.5-107T112-357q-15-2-23.5-14.5T80-400q0-17 11-28.5t26-9.5q94 12 160.5 79T357-198q2 16-9 27t-28 11Zm160 0q-17 0-28.5-11T438-199q-14-128-104.5-217T115-518q-16-2-25.5-14T80-560q0-17 10.5-29t25.5-10q161 13 274 125t128 273q2 17-9.5 29T480-160Zm-350 0q-21 0-35.5-14.5T80-210q0-21 14.5-35.5T130-260q21 0 35.5 14.5T180-210q0 21-14.5 35.5T130-160Z"/></symbol>
+<symbol id="i-check" viewBox="0 -960 960 960"><path d="m382-354 339-339q12-12 28-12t28 12q12 12 12 28.5T777-636L410-268q-12 12-28 12t-28-12L182-440q-12-12-11.5-28.5T183-497q12-12 28.5-12t28.5 12l142 143Z"/></symbol>
+<symbol id="i-chevron_right" viewBox="0 -960 960 960"><path d="M504-480 348-636q-11-11-11-28t11-28q11-11 28-11t28 11l184 184q6 6 8.5 13t2.5 15q0 8-2.5 15t-8.5 13L404-268q-11 11-28 11t-28-11q-11-11-11-28t11-28l156-156Z"/></symbol>
+<symbol id="i-close" viewBox="0 -960 960 960"><path d="M480-424 284-228q-11 11-28 11t-28-11q-11-11-11-28t11-28l196-196-196-196q-11-11-11-28t11-28q11-11 28-11t28 11l196 196 196-196q11-11 28-11t28 11q11 11 11 28t-11 28L536-480l196 196q11 11 11 28t-11 28q-11 11-28 11t-28-11L480-424Z"/></symbol>
+<symbol id="i-error" viewBox="0 -960 960 960"><path d="M480-280q17 0 28.5-11.5T520-320q0-17-11.5-28.5T480-360q-17 0-28.5 11.5T440-320q0 17 11.5 28.5T480-280Zm0-160q17 0 28.5-11.5T520-480v-160q0-17-11.5-28.5T480-680q-17 0-28.5 11.5T440-640v160q0 17 11.5 28.5T480-440Zm0 360q-83 0-156-31.5T197-197q-54-54-85.5-127T80-480q0-83 31.5-156T197-763q54-54 127-85.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 83-31.5 156T763-197q-54 54-127 85.5T480-80Z"/></symbol>
+<symbol id="i-fullscreen" viewBox="0 -960 960 960"><path d="M200-200h80q17 0 28.5 11.5T320-160q0 17-11.5 28.5T280-120H160q-17 0-28.5-11.5T120-160v-120q0-17 11.5-28.5T160-320q17 0 28.5 11.5T200-280v80Zm560 0v-80q0-17 11.5-28.5T800-320q17 0 28.5 11.5T840-280v120q0 17-11.5 28.5T800-120H680q-17 0-28.5-11.5T640-160q0-17 11.5-28.5T680-200h80ZM200-760v80q0 17-11.5 28.5T160-640q-17 0-28.5-11.5T120-680v-120q0-17 11.5-28.5T160-840h120q17 0 28.5 11.5T320-800q0 17-11.5 28.5T280-760h-80Zm560 0h-80q-17 0-28.5-11.5T640-800q0-17 11.5-28.5T680-840h120q17 0 28.5 11.5T840-800v120q0 17-11.5 28.5T800-640q-17 0-28.5-11.5T760-680v-80Z"/></symbol>
+<symbol id="i-fullscreen_exit" viewBox="0 -960 960 960"><path d="M240-240h-80q-17 0-28.5-11.5T120-280q0-17 11.5-28.5T160-320h120q17 0 28.5 11.5T320-280v120q0 17-11.5 28.5T280-120q-17 0-28.5-11.5T240-160v-80Zm480 0v80q0 17-11.5 28.5T680-120q-17 0-28.5-11.5T640-160v-120q0-17 11.5-28.5T680-320h120q17 0 28.5 11.5T840-280q0 17-11.5 28.5T800-240h-80ZM240-720v-80q0-17 11.5-28.5T280-840q17 0 28.5 11.5T320-800v120q0 17-11.5 28.5T280-640H160q-17 0-28.5-11.5T120-680q0-17 11.5-28.5T160-720h80Zm480 0h80q17 0 28.5 11.5T840-680q0 17-11.5 28.5T800-640H680q-17 0-28.5-11.5T640-680v-120q0-17 11.5-28.5T680-840q17 0 28.5 11.5T720-800v80Z"/></symbol>
+<symbol id="i-lock" viewBox="0 -960 960 960"><path d="M240-80q-33 0-56.5-23.5T160-160v-400q0-33 23.5-56.5T240-640h40v-80q0-83 58.5-141.5T480-920q83 0 141.5 58.5T680-720v80h40q33 0 56.5 23.5T800-560v400q0 33-23.5 56.5T720-80H240Zm240-200q33 0 56.5-23.5T560-360q0-33-23.5-56.5T480-440q-33 0-56.5 23.5T400-360q0 33 23.5 56.5T480-280ZM360-640h240v-80q0-50-35-85t-85-35q-50 0-85 35t-35 85v80Z"/></symbol>
+<symbol id="i-lock_open" viewBox="0 -960 960 960"><path d="M240-80q-33 0-56.5-23.5T160-160v-400q0-33 23.5-56.5T240-640h360v-80q0-50-35-85t-85-35q-42 0-73.5 25.5T364-751q-4 14-16.5 22.5T320-720q-17 0-28.5-11t-8.5-26q11-68 66.5-115.5T480-920q83 0 141.5 58.5T680-720v80h40q33 0 56.5 23.5T800-560v400q0 33-23.5 56.5T720-80H240Zm240-200q33 0 56.5-23.5T560-360q0-33-23.5-56.5T480-440q-33 0-56.5 23.5T400-360q0 33 23.5 56.5T480-280Z"/></symbol>
+<symbol id="i-more_vert" viewBox="0 -960 960 960"><path d="M480-160q-33 0-56.5-23.5T400-240q0-33 23.5-56.5T480-320q33 0 56.5 23.5T560-240q0 33-23.5 56.5T480-160Zm0-240q-33 0-56.5-23.5T400-480q0-33 23.5-56.5T480-560q33 0 56.5 23.5T560-480q0 33-23.5 56.5T480-400Zm0-240q-33 0-56.5-23.5T400-720q0-33 23.5-56.5T480-800q33 0 56.5 23.5T560-720q0 33-23.5 56.5T480-640Z"/></symbol>
+<symbol id="i-pause" viewBox="0 -960 960 960"><path d="M640-200q-33 0-56.5-23.5T560-280v-400q0-33 23.5-56.5T640-760q33 0 56.5 23.5T720-680v400q0 33-23.5 56.5T640-200Zm-320 0q-33 0-56.5-23.5T240-280v-400q0-33 23.5-56.5T320-760q33 0 56.5 23.5T400-680v400q0 33-23.5 56.5T320-200Z"/></symbol>
+<symbol id="i-play_arrow" viewBox="0 -960 960 960"><path d="M320-273v-414q0-17 12-28.5t28-11.5q5 0 10.5 1.5T381-721l326 207q9 6 13.5 15t4.5 19q0 10-4.5 19T707-446L381-239q-5 3-10.5 4.5T360-233q-16 0-28-11.5T320-273Z"/></symbol>
+<symbol id="i-playlist_play" viewBox="0 -960 960 960"><path d="M160-320q-17 0-28.5-11.5T120-360q0-17 11.5-28.5T160-400h240q17 0 28.5 11.5T440-360q0 17-11.5 28.5T400-320H160Zm0-160q-17 0-28.5-11.5T120-520q0-17 11.5-28.5T160-560h400q17 0 28.5 11.5T600-520q0 17-11.5 28.5T560-480H160Zm0-160q-17 0-28.5-11.5T120-680q0-17 11.5-28.5T160-720h400q17 0 28.5 11.5T600-680q0 17-11.5 28.5T560-640H160Zm511 499q-5 3-10 3t-10-2q-5-2-8-6.5t-3-10.5v-246q0-6 3-10.5t8-6.5q5-2 10-2t10 3l184 122q5 3 7 7.5t2 9.5q0 5-2 9.5t-7 7.5L671-141Z"/></symbol>
+<symbol id="i-refresh" viewBox="0 -960 960 960"><path d="M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-70q0-17 11.5-28.5T760-800q17 0 28.5 11.5T800-760v200q0 17-11.5 28.5T760-520H560q-17 0-28.5-11.5T520-560q0-17 11.5-28.5T560-600h128q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q68 0 124.5-34.5T692-367q8-14 22.5-19.5t29.5-.5q16 5 23 21t-1 30q-41 80-117 128t-169 48Z"/></symbol>
+<symbol id="i-replay" viewBox="0 -960 960 960"><path d="M480-80q-75 0-140.5-28.5t-114-77q-48.5-48.5-77-114T120-440q0-17 11.5-28.5T160-480q17 0 28.5 11.5T200-440q0 117 81.5 198.5T480-160q117 0 198.5-81.5T760-440q0-117-81.5-198.5T480-720h-6l34 34q12 12 11.5 28T508-630q-12 12-28.5 12.5T451-629L348-732q-12-12-12-28t12-28l103-103q12-12 28.5-11.5T508-890q11 12 11.5 28T508-834l-34 34h6q75 0 140.5 28.5t114 77q48.5 48.5 77 114T840-440q0 75-28.5 140.5t-77 114q-48.5 48.5-114 77T480-80Z"/></symbol>
+<symbol id="i-settings" viewBox="0 -960 960 960"><path d="M433-80q-27 0-46.5-18T363-142l-9-66q-13-5-24.5-12T307-235l-62 26q-25 11-50 2t-39-32l-47-82q-14-23-8-49t27-43l53-40q-1-7-1-13.5v-27q0-6.5 1-13.5l-53-40q-21-17-27-43t8-49l47-82q14-23 39-32t50 2l62 26q11-8 23-15t24-12l9-66q4-26 23.5-44t46.5-18h94q27 0 46.5 18t23.5 44l9 66q13 5 24.5 12t22.5 15l62-26q25-11 50-2t39 32l47 82q14 23 8 49t-27 43l-53 40q1 7 1 13.5v27q0 6.5-2 13.5l53 40q21 17 27 43t-8 49l-48 82q-14 23-39 32t-50-2l-60-26q-11 8-23 15t-24 12l-9 66q-4 26-23.5 44T527-80h-94Zm49-260q58 0 99-41t41-99q0-58-41-99t-99-41q-59 0-99.5 41T342-480q0 58 40.5 99t99.5 41Z"/></symbol>
+<symbol id="i-speed" viewBox="0 -960 960 960"><path d="M418-340q25 25 63 23.5t55-27.5l169-253q9-14-2.5-25.5T677-625L424-456q-26 18-28.5 54.5T418-340ZM204-160q-22 0-40.5-9.5T134-198q-26-47-40-97.5T80-400q0-83 31.5-156T197-683q54-54 127-85.5T480-800q82 0 154 31t126 84.5q54 53.5 86 125T879-406q1 55-12.5 107.5T825-198q-11 19-29.5 28.5T755-160H204Z"/></symbol>
+<symbol id="i-tv" viewBox="0 -960 960 960"><path d="M160-200q-33 0-56.5-23.5T80-280v-480q0-33 23.5-56.5T160-840h640q33 0 56.5 23.5T880-760v480q0 33-23.5 56.5T800-200H640v40q0 17-11.5 28.5T600-120H360q-17 0-28.5-11.5T320-160v-40H160Z"/></symbol>
+<symbol id="i-volume_up" viewBox="0 -960 960 960"><path d="M760-481q0-83-44-151.5T598-735q-15-7-22-21.5t-2-29.5q6-16 21.5-23t31.5 0q97 43 155 131.5T840-481q0 108-58 196.5T627-153q-16 7-31.5 0T574-176q-5-15 2-29.5t22-21.5q74-34 118-102.5T760-481ZM280-360H160q-17 0-28.5-11.5T120-400v-160q0-17 11.5-28.5T160-600h120l132-132q19-19 43.5-8.5T480-703v446q0 27-24.5 37.5T412-228L280-360Zm380-120q0 42-19 79.5T591-339q-10 6-20.5.5T560-356v-250q0-12 10.5-17.5t20.5.5q31 25 50 63t19 80Z"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">T</div>
+    <div><b>播放页控制层视觉原型</b><span>Takanashi · 地图 #77 的票 #79</span></div>
+  </div>
+  <div style="flex:1"></div>
+  <button class="tbtn" id="specBtn">显示尺寸标注</button>
+</header>
+
+<section class="intro">
+  <h1>播放页控制层视觉原型（竖屏内嵌 / 横屏全屏 / 竖屏全屏 / 锁定态）</h1>
+  <p>这份原型只回答「怎么摆」：顶/底栏按钮编排与溢出进「更多」、每个按钮的图标与落位、倍速文字 chip、中央键显隐策略、浮层形态与圆角。数值全部取自
+    <a href="https://github.com/ShiroRikka/Takanashi/issues/78">BiliPai 播放页控制层参照数据落盘</a>（<code>docs/research/bilipai-player-ui.md</code> @ <code>research/bilipai-player-ui</code>）
+    与地图 <a href="https://github.com/ShiroRikka/Takanashi/issues/77">#77</a> 的已定立场；颜色一律走 Takanashi 既有 M3 token（种子 <code>#22C55E</code>、elevation 0、大圆角），不引入 BiliPai 的 Miuix / 毛玻璃 / 三渲染栈。</p>
+  <p>图标按地图已定的 <code>com.composables:icons-material-symbols-rounded-filled-cmp</code> 画法：Material Symbols <b>Rounded · Filled</b>，白色、18–20dp（锁键 15dp）。原型里是内联 SVG，落地时换成该依赖。</p>
+  <div class="meta">
+    <span>顶 scrim 140dp / 底 scrim 200dp（竖屏全屏 360dp）</span>
+    <span>圆键 34dp · 图标 18–20dp</span>
+    <span>进度条 3.5dp → 拖动 5dp</span>
+    <span>缓冲 42% / 未播 24%</span>
+    <span>中央键 56 / 72dp · 黑 38% + 白 18% 描边</span>
+    <span>淡入淡出 200 / 300ms</span>
+    <span>4s 自动隐藏</span>
+  </div>
+</section>
+
+<section class="sec">
+  <h2>1 · 竖屏内嵌（系统栏可见）</h2>
+  <p>内嵌顶部 scrim 是<b>中段渐隐带</b>（透明 → 黑 52% → 透明），不是从顶边压黑；全屏顶部才是黑 75% → 10% → 透明。暂停时出中央播放键（56dp），播放中不显示中央键、底栏播放键常驻。</p>
+</section>
+<div class="gallery" id="g1"></div>
+
+<section class="sec">
+  <h2>2 · 横屏全屏（控制层显示 / 隐藏 + 2dp 常驻条）</h2>
+  <p>全屏 = 横屏 + 沉浸，由<b>同一个</b>图标键切换（竖屏点 → 横屏 + 隐系统栏；横屏点 → 竖屏 + 显系统栏），独立旋转按钮已删除。控制层隐藏时底部留 2dp 常驻进度条（轨道白 30%、进度主色）。</p>
+</section>
+<div class="gallery" id="g2"></div>
+
+<section class="sec">
+  <h2>3 · 竖屏全屏（仅大屏 / 多窗 / 分屏兜底）</h2>
+  <p>地图已定「全屏 = 横屏 + 沉浸」，所以竖屏全屏只在<b>不转屏</b>的边界场景出现（大屏 / 多窗 / 分屏只隐系统栏）。底部 scrim 抬到 360dp，中央键 72dp，退出全屏键保留。</p>
+</section>
+<div class="gallery" id="g3"></div>
+
+<section class="sec">
+  <h2>4 · 锁定态与拖拽</h2>
+  <p>锁定后顶/底栏、中央键、浮层全部隐藏，只剩左侧锁键；返回键只提示不解锁，全屏键与手势禁用。拖拽进度时轨道 3.5 → 5dp，时间气泡<b>只向上溢出</b>，按钮行位置不动。</p>
+</section>
+<div class="gallery" id="g4"></div>
+
+<section class="sec">
+  <h2>5 · 浮层：设置 / 倍速 / 选集换源 / 投屏</h2>
+  <p>统一形态：竖屏走底部 Sheet（顶圆角 28dp、宽 ≤ 400dp、高 ≤ 70%）；横屏全屏走右侧栏（宽 <code>min(屏宽/2, 360dp)</code>，左圆角 28dp）；倍速与「更多」走锚定 Popup（锚点上方右对齐、放不下翻下方、四周留 4dp、宽上限 280dp）。</p>
+</section>
+<div class="gallery" id="g5"></div>
+
+<section class="sec">
+  <h2>6 · 覆盖层：错误 / 全部线路失败 / 播放结束</h2>
+  <p>统一为黑 72% 全屏遮罩 + 居中卡片（圆角 28dp）。错误卡保留既有三个动作（重试并切换线路 / 重试当前集 / 返回）；结束卡保留重播与返回。</p>
+</section>
+<div class="gallery" id="g6"></div>
+
+<section class="sec">
+  <h2>7 · 图标落位与「更多」溢出规则</h2>
+  <p>「更多」是<b>溢出容器</b>：有内容才出现。溢出优先级 全屏 &gt; 选集 &gt; 倍速（顶栏 设置 &gt; 投屏），宽度不足时从低优先级往高优先级迁入「更多」Popup；全屏/退出全屏键永不迁出。</p>
+  <table class="tbl">
+    <thead><tr><th>落位</th><th>语义</th><th>图标（Rounded · Filled）</th><th>尺寸</th><th>说明</th></tr></thead>
+    <tbody id="iconRows"></tbody>
+  </table>
+</section>
+
+<section class="sec">
+  <h2>8 · 待你定稿的决策点</h2>
+  <p>下面每条我都给了推荐值；原型按推荐值画。评审时只需说「哪条改」。</p>
+</section>
+<div class="decisions" id="decs"></div>
+
+<div class="foot">
+  原型分支 <code>prototype/player-ui</code>（不合并、不开 PR）。本文件只画形态，不含状态机；全屏/方向/锁定/自动隐藏的完整转移表由票 #80 定稿，规格收口在 #82。
+</div>
+
+<script>
+const I = (n, cls='') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+
+/* ── 构件 ─────────────────────────────────────────── */
+function topbar(o = {}) {
+  const right = o.right || ['cast', 'settings'];
+  return `<div class="topbar">
+    <span class="kslot">${I('arrow_back')}</span>
+    <div class="titles"><b>${o.title || '第 12 集 · 试炼之塔'}</b><i>${o.sub || '线路 2 · 极速'}</i></div>
+    ${right.map(n => `<span class="kslot">${I(n)}</span>`).join('')}
+  </div>`;
+}
+
+function seek(o = {}) {
+  const played = o.played ?? 28, buf = o.buf ?? 62, drag = o.drag;
+  const th = drag ? 5 : 3.5;
+  return `<div class="seek ${drag ? 'drag' : ''}" style="--th:${th}px">
+    ${drag ? `<div class="bubble" style="left:${drag.pct}%"><b>${drag.time}</b><i>${drag.diff}</i></div>` : ''}
+    <div class="track"><i class="buf" style="width:${buf}%"></i><i class="played" style="width:${played}%"></i></div>
+    <i class="thumb" style="left:${played}%"></i>
+  </div>`;
+}
+
+function botbar(o = {}) {
+  const items = o.right || ['speed', 'episodes', 'fullscreen'];
+  const rendered = items.map(n => {
+    if (n === 'speed') return `<span class="chip">${o.speed || '1.0X'}</span>`;
+    if (n === 'fullscreen') return `<span class="kslot">${I(o.immersive ? 'fullscreen_exit' : 'fullscreen')}</span>`;
+    if (n === 'more') return `<span class="kslot">${I('more_vert')}</span>`;
+    if (n === 'episodes') return `<span class="kslot">${I('playlist_play')}</span>`;
+    return `<span class="kslot">${I(n)}</span>`;
+  }).join('');
+  return `<div class="botbar"${o.inset ? ` style="padding-right:${o.inset}px"` : ''}>
+    ${seek(o)}
+    <div class="brow">
+      <span class="kslot">${I(o.playing ? 'pause' : 'play_arrow')}</span>
+      <span class="time">${o.time || '12:34 / 45:00'}</span>
+      <span class="sp"></span>
+      ${rendered}
+    </div>
+  </div>`;
+}
+
+function ckey(d, o = {}) {
+  return `<div class="ckey" style="--d:${d}px">${I(o.loading ? 'pause' : 'play_arrow')}${o.loading ? '<i class="spin"></i>' : ''}</div>`;
+}
+
+function persist(pct = 28) {
+  return `<div class="persist"><i style="width:${pct}%"></i></div>`;
+}
+
+/* ── 浮层内容 ─────────────────────────────────────── */
+function settingsBody() {
+  return `
+    <div class="slider">${I('volume_up')}<div class="bar"><i style="width:70%"></i><b style="left:70%"></b></div></div>
+    <div class="slider">${I('brightness_6')}<div class="bar"><i style="width:45%"></i><b style="left:45%"></b></div></div>
+    <div class="opt"><div class="otxt"><b>自动下一集</b><i>本集播完后自动播放下一集</i></div><div class="switch on"></div></div>
+    <div>
+      <div class="lbl" style="margin-bottom:8px">倍速记忆 · 当前 1X</div>
+      <div class="chips">${['0.5X','0.75X','1X','1.25X','1.5X','2X'].map(s => `<span class="pchip ${s === '1X' ? 'sel' : ''}">${s}</span>`).join('')}</div>
+    </div>`;
+}
+
+function episodeBody() {
+  return `
+    <div class="chips">
+      <span class="pchip sel">线路 1 · 蓝光</span><span class="pchip">线路 2 · 极速</span><span class="pchip">线路 3 · 备用</span><span class="pchip dis">线路 4</span>
+    </div>
+    <div class="epgrid">${Array.from({length: 12}, (_, i) => `<span class="ep ${i === 2 ? 'sel' : ''}">${String(i + 1).padStart(2, '0')}</span>`).join('')}</div>`;
+}
+
+function castBody() {
+  return `
+    <div>
+      <div class="lbl" style="margin-bottom:8px">投屏方式</div>
+      <div class="chips"><span class="pchip sel">直投</span><span class="pchip">中转投屏</span></div>
+    </div>
+    <div class="note">直投：电视直接从播放源拉流，投出后手机可以离开局域网、锁屏。</div>
+    <div class="devrow">${I('tv')}<div class="dt"><b>客厅电视</b><i>192.168.1.20</i></div>${I('chevron_right')}</div>
+    <div class="devrow">${I('tv')}<div class="dt"><b>卧室盒子</b><i>192.168.1.31</i></div>${I('chevron_right')}</div>`;
+}
+
+function popupSpeed() {
+  return `<div class="popup" style="right:56px;bottom:58px">
+    <div class="pt">倍速</div>
+    ${['0.5X','0.75X','1X','1.25X','1.5X','1.75X','2X'].map(s => `<div class="pi ${s === '1X' ? 'sel' : ''}">${s}${s === '1X' ? `<span class="ck">${I('check','sm')}</span>` : ''}</div>`).join('')}
+  </div>`;
+}
+
+function popupMore() {
+  const rows = [['speed', '倍速 1X'], ['playlist_play', '选集 / 换源'], ['cast', '投屏'], ['settings', '设置']];
+  return `<div class="popup" style="right:10px;bottom:58px">
+    <div class="pt">更多</div>
+    ${rows.map(([ic, t]) => `<div class="pi">${I(ic)}<span>${t}</span></div>`).join('')}
+  </div>`;
+}
+
+/* ── 设备 ─────────────────────────────────────────── */
+function dev(o) {
+  const land = o.orient === 'landscape';
+  const W = o.w || (land ? 844 : 390), H = o.h || (land ? 390 : 800);
+  const immersive = !!o.immersive;
+  const fs = immersive;
+  const parts = [];
+
+  if (o.controls !== false) {
+    parts.push(`<div class="scrim top ${fs ? '' : 'inline'}"></div>`);
+    parts.push(`<div class="scrim bot ${o.pfs ? 'pfs' : ''}"></div>`);
+    parts.push(topbar(o.top || {}));
+    if (o.center) parts.push(ckey(fs ? 72 : 56, {loading: o.loading}));
+    parts.push(botbar(Object.assign({immersive, inset: o.panel === 'episodes-side' ? 376 : 0}, o.bot || {})));
+  } else {
+    if (o.persist !== false) parts.push(persist(o.persistPct ?? 28));
+  }
+  // 锁键独立于控制层：锁定态下控制层全隐，锁键仍随唤出显示
+  if (o.lock) parts.push(`<div class="lockbtn">${I(o.lock === 'locked' ? 'lock' : 'lock_open')}</div>`);
+
+  if (o.panel === 'settings') parts.push(`<div class="mask"></div><div class="sheet"><div class="handle"></div><div class="phead"><h4>播放设置</h4><span class="x">${I('close')}</span></div>${settingsBody()}</div>`);
+  if (o.panel === 'episodes') parts.push(`<div class="mask"></div><div class="sheet"><div class="handle"></div><div class="phead"><h4>线路与选集</h4><span class="x">${I('close')}</span></div>${episodeBody()}</div>`);
+  if (o.panel === 'episodes-side') parts.push(`<div class="mask"></div><div class="sidebar"><div class="phead"><h4>线路与选集</h4><span class="x">${I('close')}</span></div>${episodeBody()}</div>`);
+  if (o.panel === 'cast') parts.push(`<div class="mask"></div><div class="sheet"><div class="handle"></div><div class="phead"><h4>选择投屏设备</h4><span class="x">${I('close')}</span></div>${castBody()}</div>`);
+  if (o.panel === 'cast-status') parts.push(`<div class="mask"></div><div class="sheet"><div class="handle"></div><div class="phead"><h4>投屏中</h4><span class="x">${I('close')}</span></div>
+      <div class="opt"><div class="otxt"><b>正在投屏到 客厅电视</b><i>投屏期间本地已暂停</i></div><span class="pchip sel">直投</span></div>
+      <div class="note">线路已切换，电视上仍在播放旧线路。</div>
+      <div style="display:flex;gap:8px"><button class="btn filled row2">${I('refresh')}重新投屏</button><button class="btn tonal row2">停止投屏</button></div></div>`);
+  if (o.panel === 'speed') parts.push(`<div class="mask"></div>${popupSpeed()}`);
+  if (o.panel === 'more') parts.push(`<div class="mask"></div>${popupMore()}`);
+
+  if (o.overlay === 'error') parts.push(`<div class="ovl"><div class="ocard"><div class="badge">${I('error')}</div><h4>播放失败</h4><p>该线路的播放地址可能已失效（403/超时），可切换线路重试。</p><div class="btns"><button class="btn filled">${I('refresh')}重试并切换线路</button><button class="btn tonal">重试当前集</button><button class="btn text">返回</button></div></div></div>`);
+  if (o.overlay === 'allfailed') parts.push(`<div class="ovl"><div class="ocard"><div class="badge">${I('error')}</div><h4>全部线路都播放失败</h4><p>所有线路的播放地址都无法播放，请返回详情页稍后再试或更换影片。</p><div class="btns"><button class="btn filled">返回</button></div></div></div>`);
+  if (o.overlay === 'ended') parts.push(`<div class="ovl"><div class="ocard"><div class="badge" style="background:var(--primaryContainer);color:var(--onPrimaryContainer)">${I('replay')}</div><h4>已播放最后一集</h4><p>已到最后一集，不会循环播放。</p><div class="btns"><button class="btn filled">${I('replay')}重播</button><button class="btn tonal">返回</button></div></div></div>`);
+  if (o.hint) parts.push(`<div class="hint">${o.hint}</div>`);
+
+  if (o.anno) parts.push(o.anno);
+
+  return `<div class="dev ${land ? 'land' : 'port'}" style="width:${W}px;height:${H}px">
+    ${immersive ? '' : '<div class="statusbar"><span>12:34</span><span class="dots">5G · 86%</span></div>'}
+    <div class="stage">
+      <div class="video"><span class="badge">16:9 · ${land ? '横屏' : '竖屏'}</span></div>
+      <div class="ctl">${parts.join('')}</div>
+    </div>
+  </div>`;
+}
+
+function A(t, style) { return `<span class="anno" style="${style}">${t}</span>`; }
+
+/* ── 帧 ───────────────────────────────────────────── */
+const FRAMES = {
+  g1: [
+    {title: '竖屏内嵌 · 暂停（控制层显示）', tag: ['rec', '推荐'], wide: false,
+     desc: '中央播放键 56dp（黑 38% + 1dp 白 18% 描边，字形 = 直径 × 0.48）。顶栏：返回 / 集名 + 线路名 / 投屏 / 设置。底栏：进度条独占一行，按钮行左 = 播放键 + 时间，右 = 倍速 chip、选集、全屏。',
+     html: dev({orient: 'portrait', center: true, bot: {playing: false},
+       anno: A('顶 scrim 140dp · 中段带', 'top:6px;left:8px') + A('底 scrim 200dp', 'bottom:6px;left:8px') + A('中央键 56dp', 'left:50%;top:calc(50% - 46px);transform:translateX(-50%)') + A('圆键 34dp / 图标 20dp', 'right:8px;top:44px') + A('进度槽 14dp · 轨道 3.5dp', 'left:8px;bottom:52px')})},
+    {title: '竖屏内嵌 · 播放中（控制层隐藏）', tag: ['', ''],
+     desc: '4s 无操作自动隐藏；隐藏后只剩底部 2dp 常驻进度条（轨道白 30%、进度主色）。中央键不出现。',
+     html: dev({orient: 'portrait', controls: false, persistPct: 28, anno: A('常驻 2dp · 轨道白 30%', 'left:8px;bottom:8px')})},
+  ],
+  g2: [
+    {title: '横屏全屏 · 控制层显示', tag: ['rec', '推荐'], wide: true,
+     desc: '顶栏 scrim 改为黑 75% → 10% → 透明；中央键 72dp；左侧中部出锁键（34dp 圆角方 r8、底 0x45000000、图标 15dp）。右组：倍速 chip / 选集 / 全屏（此时显示 fullscreen_exit）。',
+     html: dev({orient: 'landscape', immersive: true, center: true, lock: 'unlocked', bot: {playing: false},
+       anno: A('顶 scrim 140dp · 75%→10%→透明', 'top:6px;left:8px') + A('底 scrim 200dp', 'bottom:6px;left:8px') + A('中央键 72dp', 'left:50%;top:calc(50% - 52px);transform:translateX(-50%)') + A('锁键 34dp · r8 · 图标 15dp', 'left:44px;top:calc(50% - 30px)') + A('底栏行高 34dp', 'right:8px;bottom:52px')})},
+    {title: '横屏全屏 · 控制层隐藏 + 2dp 常驻条', tag: ['', ''], wide: true,
+     desc: '全屏隐藏后仍保留 2dp 常驻进度条；单击画面重新唤出控制层。',
+     html: dev({orient: 'landscape', immersive: true, controls: false, persistPct: 28, anno: A('常驻 2dp', 'left:8px;bottom:8px')})},
+    {title: '横屏全屏 · 播放中（控制层显示、无中央键）', tag: ['', ''], wide: true,
+     desc: '播放中不显示中央键，底栏播放键常驻（暂停图标）。倍速 chip 保持 1.0X 文字。',
+     html: dev({orient: 'landscape', immersive: true, lock: 'unlocked', bot: {playing: true}})},
+  ],
+  g3: [
+    {title: '竖屏全屏（大屏 / 多窗 / 分屏兜底）', tag: ['', '边界'], wide: false,
+     desc: '只隐系统栏不转屏时出现。底部 scrim 抬到 360dp，中央键 72dp，退出全屏键必须保留（否则窄窗里没有退出入口）。',
+     html: dev({orient: 'portrait', immersive: true, pfs: true, center: true, bot: {playing: false},
+       anno: A('底 scrim 360dp', 'bottom:6px;left:8px') + A('中央键 72dp', 'left:50%;top:calc(50% - 52px);transform:translateX(-50%)')})},
+  ],
+  g4: [
+    {title: '锁定态 · 只剩解锁键', tag: ['rec', '推荐'], wide: false,
+     desc: '锁定后顶/底栏、中央键、浮层全部隐藏；锁键图标换成「已锁定」。返回键只提示不解锁，全屏键与手势禁用。',
+     html: dev({orient: 'portrait', immersive: true, pfs: true, controls: false, persist: false, lock: 'locked', hint: '已锁定 · 点按锁键解锁',
+       anno: A('锁键 34dp · r8 · 0x45000000', 'left:44px;top:calc(50% - 30px)')})},
+    {title: '拖拽进度 · 时间气泡', tag: ['rec', '推荐'], wide: true,
+     desc: '轨道 3.5 → 5dp，拇指 14dp；气泡黑 90%、主行时间粗体、下方 ±差值；气泡只向上溢出，按钮行位置不动。',
+     html: dev({orient: 'landscape', immersive: true, lock: 'unlocked', bot: {playing: true, played: 46, buf: 71, drag: {pct: 46, time: '20:42', diff: '+8:08'}},
+       anno: A('拖动轨道 5dp', 'left:8px;bottom:52px') + A('气泡只向上溢出', 'left:46%;bottom:74px')})},
+    {title: '中央键 vs 底栏播放键（两种形态）', tag: ['', ''], wide: false,
+     desc: '内嵌 56dp / 全屏 72dp；播放↔暂停用形变图标过渡（减少动态时直接切）。缓冲角标在中央键右上角 +6/-6、20dp，首帧未渲染前不显示。',
+     html: dev({orient: 'portrait', center: true, loading: true, bot: {playing: false},
+       anno: A('缓冲角标 20dp · (+6,-6)', 'left:calc(50% + 30px);top:calc(50% - 46px)')})},
+  ],
+  g5: [
+    {title: '设置 · 底部 Sheet', tag: ['rec', '推荐'], wide: false,
+     desc: '顶圆角 28dp、拖把 32×4dp、宽 ≤ 400dp、高 ≤ 70%。内容沿用现有：音量 / 亮度 / 自动下一集 / 倍速记忆。',
+     html: dev({orient: 'portrait', panel: 'settings', bot: {playing: true}})},
+    {title: '选集换源 · 底部 Sheet', tag: ['', ''], wide: false,
+     desc: '线路胶囊横向滚动（选中主色）+ 4 列分集格（44dp、圆角 14dp、选中主色）。',
+     html: dev({orient: 'portrait', panel: 'episodes', bot: {playing: true}})},
+    {title: '选集换源 · 横屏全屏右侧栏', tag: ['rec', '推荐'], wide: true,
+     desc: '宽 min(屏宽/2, 360dp)、左圆角 28dp。打开时底栏右 inset 同步让位，避免侧栏盖住按钮。',
+     html: dev({orient: 'landscape', immersive: true, panel: 'episodes-side', lock: 'unlocked', bot: {playing: true}})},
+    {title: '倍速 · 锚定 Popup', tag: ['rec', '推荐'], wide: false,
+     desc: '锚点（倍速 chip）上方右对齐，四周留 4dp，宽上限 280dp；放不下翻到下方。选中项主色容器 + 勾。',
+     html: dev({orient: 'portrait', panel: 'speed', bot: {playing: true, speed: '1.0X'},
+       anno: A('锚点上方 · 右对齐 · 4dp', 'right:8px;bottom:58px')})},
+    {title: '投屏 · 底部 Sheet', tag: ['', ''], wide: false,
+     desc: '投屏方式胶囊 + 说明条 + 设备行；未发现设备时给明确提示与「重新搜索」。',
+     html: dev({orient: 'portrait', panel: 'cast', bot: {playing: true}})},
+    {title: '投屏中 · 状态与重新投屏', tag: ['', ''], wide: false,
+     desc: '已投出时显示目标设备、方式徽标与「重新投屏 / 停止投屏」。',
+     html: dev({orient: 'portrait', panel: 'cast-status', bot: {playing: true}})},
+    {title: '窄屏溢出 · 「更多」Popup（320dp）', tag: ['', '边界'], wide: false,
+     desc: '宽度不足时按 倍速 → 选集 顺序迁入「更多」；全屏键永不迁出。',
+     html: dev({orient: 'portrait', w: 320, h: 640, panel: 'more', bot: {playing: true, right: ['more', 'fullscreen']}})},
+  ],
+  g6: [
+    {title: '单条线路失败', tag: ['rec', '推荐'], wide: false,
+     desc: '黑 72% 遮罩 + 居中卡片（圆角 28dp）。保留既有三个动作。',
+     html: dev({orient: 'portrait', overlay: 'error'})},
+    {title: '全部线路失败', tag: ['', ''], wide: false,
+     desc: '同一形态，只留「返回」，明确告知不会困在错误页。',
+     html: dev({orient: 'portrait', overlay: 'allfailed'})},
+    {title: '播放结束', tag: ['', ''], wide: false,
+     desc: '同一形态，重播 + 返回；不自动循环。',
+     html: dev({orient: 'portrait', overlay: 'ended'})},
+  ],
+};
+
+for (const [id, list] of Object.entries(FRAMES)) {
+  const host = document.getElementById(id);
+  host.innerHTML = list.map(f => `<div class="case ${f.wide ? 'wide' : ''}">
+    <div class="case-head">
+      <h3>${f.tag && f.tag[0] ? `<span class="tag ${f.tag[0]}">${f.tag[1]}</span>` : ''}${f.title}</h3>
+      <p>${f.desc}</p>
+    </div>
+    ${f.html}
+  </div>`).join('');
+}
+
+/* ── 图标表 ───────────────────────────────────────── */
+const ICONS = [
+  ['顶栏', '返回', 'arrow_back', '20dp', '34dp 圆键；点击退出播放页'],
+  ['顶栏', '投屏', 'cast', '20dp', '无可播集时不出现'],
+  ['顶栏', '设置', 'settings', '20dp', '打开播放设置 Sheet'],
+  ['底栏左', '播放 / 暂停', 'play_arrow / pause', '20dp', '常驻；播放↔暂停形变过渡'],
+  ['底栏左', '时间', '文字', '12sp', '12:34 / 45:00，tabular-nums'],
+  ['底栏右', '倍速', '文字 chip', '13sp', '1.0X，最小 48dp 触控；不换图标'],
+  ['底栏右', '选集 / 换源', 'playlist_play', '20dp', '打开线路与选集 Sheet / 右侧栏'],
+  ['底栏右', '更多（溢出）', 'more_vert', '20dp', '有内容才出现；锚定 Popup'],
+  ['底栏右', '全屏 / 退出全屏', 'fullscreen / fullscreen_exit', '20dp', '单一图标键 = 横屏 + 沉浸；永不迁出'],
+  ['侧边', '锁定 / 解锁', 'lock_open / lock', '15dp', '34dp 圆角方 r8、底 0x45000000'],
+  ['中央', '中央播放键', 'play_arrow', '0.48 × 直径', '56dp 内嵌 / 72dp 全屏'],
+  ['浮层', '关闭', 'close', '18dp', 'Sheet / 侧栏标题行右侧'],
+  ['浮层', '音量 / 亮度', 'volume_up / brightness_6', '18dp', '设置 Sheet 滑杆前缀'],
+  ['浮层', '重试 / 重播', 'refresh / replay', '18dp', '错误卡与结束卡按钮'],
+  ['浮层', '错误', 'error', '26dp', '错误卡徽标（errorContainer）'],
+  ['浮层', '设备', 'tv', '20dp', '投屏设备行'],
+  ['浮层', '选中', 'check', '18dp', '倍速 Popup 选中项'],
+];
+document.getElementById('iconRows').innerHTML = ICONS.map(r => `<tr>
+  <td>${r[0]}</td><td>${r[1]}</td>
+  <td>${r[2].includes('/') ? r[2].split('/').map(n => `<span>${I(n.trim(), 'sm')}<code>${n.trim()}</code></span>`).join(' &nbsp; ') : (r[2] === '文字' || r[2] === '文字 chip' ? `<code>${r[2]}</code>` : `<span>${I(r[2], 'sm')}<code>${r[2]}</code></span>`)}</td>
+  <td><code>${r[3]}</code></td><td>${r[4]}</td></tr>`).join('');
+
+/* ── 决策点 ───────────────────────────────────────── */
+const DECS = [
+  ['D1', '底栏右组编排与「更多」',
+   '推荐 <b>倍速 chip / 选集 / 全屏</b> 三键常驻，「更多」只在溢出时出现（内容 = 倍速、选集、投屏、设置中被挤出的项）。备选：把投屏与设置从顶栏挪进常驻「更多」，顶栏只留返回 + 标题（更接近 BiliPai，但投屏入口变深）。',
+   ['推荐：三键常驻 + 溢出才出更多', '备选：常驻更多收纳投屏/设置']],
+  ['D2', '锁定键位置与出现条件',
+   '推荐 <b>侧边锁键</b>（左侧中部、34dp 圆角方 r8），横屏全屏与竖屏全屏都出；内嵌竖屏不提供锁定（内嵌随时可退出，误触成本高于收益）。备选：内嵌也出锁键，或锁键进「更多」。',
+   ['推荐：仅全屏出侧边锁键', '备选：内嵌也出', '备选：锁键进更多']],
+  ['D3', '锁定态锁键是否常驻',
+   'BiliPai 现状：锁定后唤出锁键，<b>2s 后自动隐去</b>，不是常驻。推荐沿用（单击画面唤出、2s 隐去），避免常驻遮挡；备选：低透明度常驻。',
+   ['推荐：唤出后 2s 隐去', '备选：低透明常驻']],
+  ['D4', '中央播放键显隐策略',
+   '推荐 <b>仅暂停时显示</b>（内嵌 56dp / 全屏 72dp），播放中隐藏、底栏播放键常驻；竖屏全屏兜底态也显示（BiliPai 在竖屏全屏不显示，Takanashi 只有一套 chrome，不做分支）。缓冲角标 20dp，首帧未渲染前不显示。',
+   ['推荐：仅暂停显示，全模式统一', '备选：竖屏全屏不显示', '备选：设置项可关中央键']],
+  ['D5', '设置 / 选集 / 投屏的浮层形态',
+   '推荐 <b>竖屏底部 Sheet + 横屏全屏右侧栏</b>（宽 min(屏宽/2, 360dp)），与现有选集面板的横竖分支一致；倍速与「更多」走锚定 Popup。备选：横屏全屏也用居中大 Sheet（实现简单，但挡住画面）。',
+   ['推荐：竖屏 Sheet + 横屏侧栏', '备选：横屏也用 Sheet']],
+  ['D6', '错误 / 结束覆盖层',
+   '推荐 <b>黑 72% 遮罩 + 居中卡片</b>，与全部线路失败、播放结束三态统一（现状单条失败是贴底条，形态不一致）。动作沿用既有：重试并切换线路 / 重试当前集 / 返回。',
+   ['推荐：统一居中卡片', '备选：保留贴底条']],
+  ['D7', '进度条轨道高度',
+   '地图写「3.5 → 5dp」，而 BiliPai 现状是常规底栏恒定 3.5dp、竖屏全屏 2 → 5dp。推荐 <b>全场景统一 空闲 3.5dp / 拖动 5dp</b>（对 BiliPai 的简化合并，规格里写明不是照抄）。',
+   ['推荐：全场景 3.5 → 5dp', '备选：竖屏全屏 2 → 5、其余恒定 3.5']],
+  ['D8', '「更多」的锚定位置',
+   '推荐 <b>锚点上方右对齐</b>，放不下翻下方，四周留 4dp，宽上限 280dp；竖屏无锚点时退化居中。',
+   ['推荐：上方右对齐 + 翻下方', '备选：固定居中']],
+];
+document.getElementById('decs').innerHTML = DECS.map(d => `<div class="dec">
+  <h4><em>${d[0]}</em>${d[1]}</h4>
+  <p>${d[2]}</p>
+  <div class="opts">${d[3].map((o, i) => `<span class="opt-pill ${i === 0 ? 'rec' : ''}">${o}</span>`).join('')}</div>
+</div>`).join('');
+
+/* ── 尺寸标注开关 ─────────────────────────────────── */
+const btn = document.getElementById('specBtn');
+btn.addEventListener('click', () => {
+  const on = document.body.classList.toggle('spec');
+  btn.classList.toggle('active', on);
+  btn.textContent = on ? '隐藏尺寸标注' : '显示尺寸标注';
+});
+</script>
+</body>
+</html>
